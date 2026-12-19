@@ -47,11 +47,11 @@ public sealed class TrayController : IDisposable
 
         var menu = new ContextMenuStrip
         {
-            Renderer = new ObsidianDarkMenuRenderer(),
+            Renderer = new StudioDarkMenuRenderer(),
             ShowImageMargin = true,
-            BackColor = Color.FromArgb(17, 22, 28),
-            ForeColor = Color.FromArgb(241, 245, 248),
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular)
+            BackColor = Color.FromArgb(28, 28, 32),
+            ForeColor = Color.FromArgb(245, 245, 247),
+            Font = new Font("Segoe UI Variable Text", 9.5f, FontStyle.Regular)
         };
 
         _masterItem = new ToolStripMenuItem("Power: ON  (Ctrl+Alt+P)", null, (_, _) =>
@@ -96,7 +96,6 @@ public sealed class TrayController : IDisposable
             Visible = true
         };
 
-        // Single left-click toggles the glass tray popover smoothly!
         _notifyIcon.MouseUp += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
@@ -142,18 +141,27 @@ public sealed class TrayController : IDisposable
         catch { }
     }
 
+    /// <summary>
+    /// Renders the Continuity Glass Apple-HIG squircle icon at crisp 32x32 with a clear
+    /// state-coded inner badge (Steady Green when live, Coral default/standby, Amber muted,
+    /// Signal Red error, Cool Slate when off/disconnected).
+    /// </summary>
     private Icon GetOrCreateIcon(MicIndicatorState state)
     {
         if (_iconCache.TryGetValue(state, out var cached)) return cached;
 
-        Color accent = state switch
+        bool isDisconnected = state is MicIndicatorState.Disconnected or MicIndicatorState.MasterOff;
+        Color bgTop = isDisconnected ? Color.FromArgb(72, 74, 82) : Color.FromArgb(53, 164, 255);
+        Color bgBot = isDisconnected ? Color.FromArgb(42, 44, 50) : Color.FromArgb(0, 68, 184);
+
+        Color badgeColor = state switch
         {
-            MicIndicatorState.Live => Color.FromArgb(163, 255, 60),         // Neon Bio-Lime (#A3FF3C)
-            MicIndicatorState.Standby => Color.FromArgb(45, 212, 191),      // Bio-Teal (#2DD4BF)
-            MicIndicatorState.PausedYielded => Color.FromArgb(245, 158, 11),// Amber
-            MicIndicatorState.Muted => Color.FromArgb(245, 158, 11),        // Amber
-            MicIndicatorState.Error => Color.FromArgb(239, 68, 68),         // Crimson
-            _ => Color.FromArgb(106, 132, 127)                              // Cool Slate
+            MicIndicatorState.Live => Color.FromArgb(48, 209, 88),          // Steady Apple Green (#30D158)
+            MicIndicatorState.Standby => Color.FromArgb(249, 87, 42),       // Continuity Coral (#F9572A)
+            MicIndicatorState.PausedYielded => Color.FromArgb(255, 159, 10),// Amber (#FF9F0A)
+            MicIndicatorState.Muted => Color.FromArgb(255, 159, 10),        // Amber (#FF9F0A)
+            MicIndicatorState.Error => Color.FromArgb(255, 69, 58),         // Signal Red (#FF453A)
+            _ => Color.FromArgb(142, 142, 147)                              // Neutral Slate
         };
 
         using var bmp = new Bitmap(32, 32);
@@ -163,30 +171,47 @@ public sealed class TrayController : IDisposable
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(Color.Transparent);
 
-            using var bgBrush = new SolidBrush(Color.FromArgb(6, 12, 16));
-            g.FillEllipse(bgBrush, 1, 1, 30, 30);
+            // Apple Squircle Background
+            using (var path = CreateRoundedRect(1f, 1f, 30f, 30f, 8.5f))
+            using (var bgBrush = new LinearGradientBrush(new RectangleF(1, 1, 30, 30), bgTop, bgBot, 55f))
+            {
+                g.FillPath(bgBrush, path);
+                using var rimPen = new Pen(Color.FromArgb(95, 255, 255, 255), 0.9f);
+                g.DrawPath(rimPen, path);
+            }
 
-            using var ringPen = new Pen(accent, 2.4f);
-            g.DrawEllipse(ringPen, 2.5f, 2.5f, 27, 27);
+            // Back Layer: Crisp Porcelain Desktop Display
+            using (var pcPath = CreateRoundedRect(10.5f, 6.2f, 15.2f, 11.4f, 2.8f))
+            using (var pcBrush = new SolidBrush(Color.FromArgb(244, 248, 255)))
+            {
+                g.FillPath(pcBrush, pcPath);
+            }
+            using (var standPen = new Pen(Color.FromArgb(230, 255, 255, 255), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                g.DrawLine(standPen, 18.6f, 19.6f, 23.0f, 19.6f);
+            }
 
-            // Upper-right PC display outline (Bio-Teal or muted state color)
-            var pcColor = state == MicIndicatorState.Disconnected
-                ? Color.FromArgb(148, 163, 184)
-                : Color.FromArgb(45, 212, 191);
-            using var pcPen = new Pen(pcColor, 1.9f) { LineJoin = LineJoin.Round };
-            g.DrawRectangle(pcPen, 13.5f, 8.5f, 11.5f, 8.5f);
-            using var standPen = new Pen(pcColor, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            g.DrawLine(standPen, 17.5f, 19.5f, 22.5f, 19.5f);
+            // Front Layer: Translucent Frosted Smartphone
+            using (var phPath = CreateRoundedRect(6.2f, 10.6f, 10.8f, 15.2f, 3.0f))
+            using (var phBrush = new SolidBrush(Color.FromArgb(204, 240, 248, 255)))
+            using (var phRim = new Pen(Color.FromArgb(240, 255, 255, 255), 1.0f))
+            {
+                g.FillPath(phBrush, phPath);
+                g.DrawPath(phRim, phPath);
+            }
 
-            // Lower-left smartphone cutout + accent glowing frame
-            using var cutout = new SolidBrush(Color.FromArgb(6, 12, 16));
-            g.FillRectangle(cutout, 7.5f, 11.5f, 9.5f, 12.5f);
-            using var phonePen = new Pen(accent, 2.0f) { LineJoin = LineJoin.Round };
-            g.DrawRectangle(phonePen, 7.5f, 11.5f, 9.5f, 12.5f);
-
-            // Sync bridge pulse dot inside phone screen
-            using var dotBrush = new SolidBrush(accent);
-            g.FillEllipse(dotBrush, 10.6f, 16.0f, 3.2f, 3.2f);
+            // Centered State-Coded Wave Badge inside Phone
+            using (var bPath = CreateRoundedRect(8.4f, 15.0f, 6.4f, 6.4f, 2.0f))
+            using (var bBrush = new SolidBrush(badgeColor))
+            {
+                g.FillPath(bBrush, bPath);
+            }
+            using (var barPen = new Pen(Color.White, 1.15f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                g.DrawLine(barPen, 10.1f, 17.5f, 10.1f, 18.9f);
+                g.DrawLine(barPen, 11.6f, 16.5f, 11.6f, 19.9f);
+                g.DrawLine(barPen, 13.1f, 17.5f, 13.1f, 18.9f);
+            }
         }
 
         IntPtr hIcon = bmp.GetHicon();
@@ -194,6 +219,18 @@ public sealed class TrayController : IDisposable
         NativeMethods.DestroyIcon(hIcon);
         _iconCache[state] = icon;
         return icon;
+    }
+
+    private static GraphicsPath CreateRoundedRect(float x, float y, float w, float h, float r)
+    {
+        float d = r * 2f;
+        var path = new GraphicsPath();
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     public void Dispose()
@@ -204,38 +241,38 @@ public sealed class TrayController : IDisposable
         _iconCache.Clear();
     }
 
-    /// <summary>Warm Obsidian Dark Theme Renderer for the System Tray right-click menu.</summary>
-    private sealed class ObsidianDarkMenuRenderer : ToolStripProfessionalRenderer
+    /// <summary>Clean Apple Dark Studio renderer for the System Tray context menu.</summary>
+    private sealed class StudioDarkMenuRenderer : ToolStripProfessionalRenderer
     {
-        public ObsidianDarkMenuRenderer() : base(new ObsidianColorTable()) { }
+        public StudioDarkMenuRenderer() : base(new StudioDarkColorTable()) { }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = Color.FromArgb(242, 251, 247);
+            e.TextColor = Color.FromArgb(245, 245, 247);
             base.OnRenderItemText(e);
         }
 
         protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
         {
             int y = e.Item.Height / 2;
-            using var pen = new Pen(Color.FromArgb(40, 232, 255, 246));
-            e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
+            using var pen = new Pen(Color.FromArgb(46, 255, 255, 255));
+            e.Graphics.DrawLine(pen, 10, y, e.Item.Width - 10, y);
         }
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             var r = new Rectangle(e.ImageRectangle.X + 4, e.ImageRectangle.Y + 4, 8, 8);
-            using var b = new SolidBrush(Color.FromArgb(163, 255, 60));
+            using var b = new SolidBrush(Color.FromArgb(10, 132, 255));
             e.Graphics.FillEllipse(b, r);
         }
     }
 
-    private sealed class ObsidianColorTable : ProfessionalColorTable
+    private sealed class StudioDarkColorTable : ProfessionalColorTable
     {
-        private static readonly Color Bg = Color.FromArgb(13, 22, 28);
-        private static readonly Color Hover = Color.FromArgb(23, 39, 48);
-        private static readonly Color Border = Color.FromArgb(42, 68, 62);
+        private static readonly Color Bg = Color.FromArgb(28, 28, 32);
+        private static readonly Color Hover = Color.FromArgb(44, 44, 52);
+        private static readonly Color Border = Color.FromArgb(56, 56, 64);
 
         public override Color ToolStripDropDownBackground => Bg;
         public override Color ImageMarginGradientBegin => Bg;

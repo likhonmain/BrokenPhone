@@ -5,79 +5,88 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Subtle Frosted Glass Halo Ring (inside 66dp adaptive safe mask) -->
-    <path
-        android:pathData="M54,23 A31,31 0 1,0 54,85 A31,31 0 1,0 54,23 Z"
-        android:fillColor="#0E2DD4BF"
-        android:strokeWidth="1.5"
-        android:strokeColor="#442DD4BF" />
 
-    <!-- PC / Laptop Display (Upper-Right Layer) -->
+    <!-- Soft Shadow Under Porcelain Desktop Display -->
     <path
-        android:pathData="M48,34 L74,34 A4.5,4.5 0 0,1 78.5,38.5 L78.5,56.5 A4.5,4.5 0 0,1 74,61 L48,61 A4.5,4.5 0 0,1 43.5,56.5 L43.5,38.5 A4.5,4.5 0 0,1 48,34 Z"
-        android:fillColor="#1A2DD4BF"
-        android:strokeWidth="3.2"
-        android:strokeColor="#2DD4BF" />
+        android:pathData="M45.5,31 L73,31 A6.5,6.5 0 0,1 79.5,37.5 L79.5,56.5 A6.5,6.5 0 0,1 73,63 L45.5,63 A6.5,6.5 0 0,1 39,56.5 L39,37.5 A6.5,6.5 0 0,1 45.5,31 Z"
+        android:fillColor="#36001E5A" />
 
-    <!-- PC Minimal Stand Bar -->
-    <path
-        android:pathData="M57,65.5 L70.5,65.5"
-        android:strokeWidth="3.2"
-        android:strokeColor="#2DD4BF"
-        android:strokeLineCap="round" />
-
-    <!-- PC Wireless Signal Arcs Inside Monitor -->
-    <path
-        android:pathData="M61,44.5 A6.5,6.5 0 0,1 67.5,51"
-        android:strokeWidth="2.4"
-        android:strokeColor="#99F6E4"
-        android:strokeLineCap="round" />
-    <path
-        android:pathData="M61,39.5 A11.5,11.5 0 0,1 72.5,51"
-        android:strokeWidth="2.4"
-        android:strokeColor="#5EEAD4"
-        android:strokeLineCap="round" />
-
-    <!-- Smartphone Body Mask (Clean Cutout Over PC Corner) -->
-    <path
-        android:pathData="M34.5,42 L51.5,42 A5,5 0 0,1 56.5,47 L56.5,71 A5,5 0 0,1 51.5,76 L34.5,76 A5,5 0 0,1 29.5,71 L29.5,47 A5,5 0 0,1 34.5,42 Z"
-        android:fillColor="#081117" />
-
-    <!-- Smartphone Glowing Bio-Lime Frame -->
-    <path
-        android:pathData="M34.5,42 L51.5,42 A5,5 0 0,1 56.5,47 L56.5,71 A5,5 0 0,1 51.5,76 L34.5,76 A5,5 0 0,1 29.5,71 L29.5,47 A5,5 0 0,1 34.5,42 Z"
-        android:strokeWidth="3.4">
-        <aapt:attr name="android:strokeColor">
+    <!-- Back Layer: Crisp Porcelain Desktop Display (centered inside 66dp adaptive safe zone) -->
+    <path android:pathData="M45.5,29.5 L73,29.5 A6.5,6.5 0 0,1 79.5,36 L79.5,55 A6.5,6.5 0 0,1 73,61.5 L45.5,61.5 A6.5,6.5 0 0,1 39,55 L39,36 A6.5,6.5 0 0,1 45.5,29.5 Z">
+        <aapt:attr name="android:fillColor">
             <gradient
                 android:type="linear"
-                android:startX="29.5"
-                android:startY="42"
-                android:endX="56.5"
-                android:endY="76">
-                <item android:color="#D2FF7A" android:offset="0.0" />
-                <item android:color="#A3FF3C" android:offset="0.55" />
-                <item android:color="#2DD4BF" android:offset="1.0" />
+                android:startX="59"
+                android:startY="29.5"
+                android:endX="59"
+                android:endY="61.5">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE6F0FF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Phone Inner Screen Glass -->
+    <!-- Subtle Inner Screen Glass Plane -->
     <path
-        android:pathData="M35.5,47 L50.5,47 A1.5,1.5 0 0,1 52,48.5 L52,67.5 A1.5,1.5 0 0,1 50.5,69 L35.5,69 A1.5,1.5 0 0,1 34,67.5 L34,48.5 A1.5,1.5 0 0,1 35.5,47 Z"
-        android:fillColor="#22A3FF3C" />
+        android:pathData="M46.5,33.2 L72,33.2 A3.6,3.6 0 0,1 75.6,36.8 L75.6,54.2 A3.6,3.6 0 0,1 72,57.8 L46.5,57.8 A3.6,3.6 0 0,1 42.9,54.2 L42.9,36.8 A3.6,3.6 0 0,1 46.5,33.2 Z"
+        android:fillColor="#1F0066E6" />
 
-    <!-- Bidirectional Sync Link Arrow Inside Phone Screen -->
+    <!-- Clean Minimalist Stand Pill (clear of phone right edge) -->
     <path
-        android:pathData="M38.5,62.5 L47.5,53.5 M42,53.5 L47.5,53.5 L47.5,59"
-        android:strokeWidth="2.8"
-        android:strokeColor="#A3FF3C"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:pathData="M60.8,65 L72.2,65 A1.8,1.8 0 0,1 74,66.8 L74,66.8 A1.8,1.8 0 0,1 72.2,68.6 L60.8,68.6 A1.8,1.8 0 0,1 59,66.8 L59,66.8 A1.8,1.8 0 0,1 60.8,65 Z"
+        android:fillColor="#E6FFFFFF" />
 
-    <!-- Phone Bottom Gesture Pill -->
+    <!-- Soft Shadow Under Frosted Smartphone -->
     <path
-        android:pathData="M39.5,72.2 L46.5,72.2"
-        android:strokeWidth="2.2"
-        android:strokeColor="#99F6E4"
-        android:strokeLineCap="round" />
+        android:pathData="M35.5,42.5 L49.5,42.5 A7,7 0 0,1 56.5,49.5 L56.5,73.5 A7,7 0 0,1 49.5,80.5 L35.5,80.5 A7,7 0 0,1 28.5,73.5 L28.5,49.5 A7,7 0 0,1 35.5,42.5 Z"
+        android:fillColor="#3A001E5A" />
+
+    <!-- Front Layer: Frosted Translucent Liquid Glass Smartphone -->
+    <path
+        android:pathData="M35.5,40.8 L49.5,40.8 A7,7 0 0,1 56.5,47.8 L56.5,71.8 A7,7 0 0,1 49.5,78.8 L35.5,78.8 A7,7 0 0,1 28.5,71.8 L28.5,47.8 A7,7 0 0,1 35.5,40.8 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#EAFFFFFF">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="28.5"
+                android:startY="40.8"
+                android:endX="56.5"
+                android:endY="78.8">
+                <item android:color="#D6FFFFFF" android:offset="0.0" />
+                <item android:color="#9AC8E4FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Phone Top Speaker Pill -->
+    <path
+        android:pathData="M39.5,45.2 L45.5,45.2 A1,1 0 0,1 46.5,46.2 L46.5,46.2 A1,1 0 0,1 45.5,47.2 L39.5,47.2 A1,1 0 0,1 38.5,46.2 L38.5,46.2 A1,1 0 0,1 39.5,45.2 Z"
+        android:fillColor="#C2FFFFFF" />
+
+    <!-- Studio Coral Continuity Wave Squircle Badge -->
+    <path android:pathData="M38.8,53.2 L46.2,53.2 A4.6,4.6 0 0,1 50.8,57.8 L50.8,65.2 A4.6,4.6 0 0,1 46.2,69.8 L38.8,69.8 A4.6,4.6 0 0,1 34.2,65.2 L34.2,57.8 A4.6,4.6 0 0,1 38.8,53.2 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="42.5"
+                android:startY="53.2"
+                android:endX="42.5"
+                android:endY="69.8">
+                <item android:color="#FFFF7F4E" android:offset="0.0" />
+                <item android:color="#FFF03E35" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp 3-Bar Studio Acoustic Waveform Inside Coral Badge -->
+    <path
+        android:pathData="M39,59.2 A1.1,1.1 0 0,1 40.1,60.3 L40.1,62.7 A1.1,1.1 0 0,1 39,63.8 A1.1,1.1 0 0,1 37.9,62.7 L37.9,60.3 A1.1,1.1 0 0,1 39,59.2 Z"
+        android:fillColor="#F2FFFFFF" />
+    <path
+        android:pathData="M42.5,56.8 A1.15,1.15 0 0,1 43.65,57.95 L43.65,65.05 A1.15,1.15 0 0,1 42.5,66.2 A1.15,1.15 0 0,1 41.35,65.05 L41.35,57.95 A1.15,1.15 0 0,1 42.5,56.8 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M46,59.2 A1.1,1.1 0 0,1 47.1,60.3 L47.1,62.7 A1.1,1.1 0 0,1 46,63.8 A1.1,1.1 0 0,1 44.9,62.7 L44.9,60.3 A1.1,1.1 0 0,1 46,59.2 Z"
+        android:fillColor="#F2FFFFFF" />
 </vector>

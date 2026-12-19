@@ -25,6 +25,7 @@ object RootHelper {
             "cmd appops set $packageName RUN_IN_BACKGROUND allow",
             "cmd appops set $packageName RUN_ANY_IN_BACKGROUND allow",
             "cmd appops set $packageName SYSTEM_ALERT_WINDOW allow",
+            "cmd appops set $packageName START_FOREGROUND allow 2>/dev/null || true",
             "cmd appops set $packageName RECORD_AUDIO allow",
             "cmd appops set --uid $packageName RECORD_AUDIO allow",
             "cmd appops set $packageName WAKE_LOCK allow",

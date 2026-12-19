@@ -1,11 +1,23 @@
 package com.likhon.brokenphone.ui
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,8 +30,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -29,15 +47,16 @@ import com.likhon.brokenphone.data.PrefsManager
 import com.likhon.brokenphone.protocol.ProtocolConstants
 import com.likhon.brokenphone.service.BrokenPhoneService
 import com.likhon.brokenphone.util.ToastHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Liquid Glass Smart Share Sheet shown when sharing file(s) from any Android app to BrokenPhone.
- * Offers all 5 icon-guided Smart Choices for Phone -> PC:
- * 1) Floating Card on PC (Temporary · Drag anywhere + Ctrl+Alt+V Smart Paste)
- * 2) Save to PC Default Folder (Permanent)
- * 3) Choose Save Location on PC (Permanent · Pops Save As dialog on PC)
- * 4) Copy File to PC Clipboard (Ctrl+V in Explorer or any app)
- * 5) Open Directly on PC
+ * Apple-HIG Variant B (Compact 1 + 2x2 Frosted Translucent Pastel Bento) Smart Share Sheet
+ * shown when sharing file(s) from any Android app to BrokenPhone (Phone -> PC).
+ * Uses real Android 12+ hardware behind-window blur + translucent frosted Liquid Glass layers
+ * with luminous specular borders so the underlying app bleeds softly through the glass.
  */
 class ShareDispatchActivity : ComponentActivity() {
     companion object {
@@ -47,6 +66,16 @@ class ShareDispatchActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Enable real hardware behind-window Gaussian blur on Android 12+ (API 31+)
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.attributes = window.attributes.apply {
+                    blurBehindRadius = 40
+                }
+            }
+        }
 
         val prefs = PrefsManager(this)
         val uris = extractUris(intent)
@@ -78,12 +107,13 @@ class ShareDispatchActivity : ComponentActivity() {
                 fontId = svcState.fontId.ifBlank { prefs.fontId },
                 accentHex = svcState.accentHex.ifEmpty { prefs.accentHex }
             ) {
-                ShareBottomSheetUi(
+                ShareBentoSheetUi(
                     uris = uris,
                     sharedText = sharedText,
                     pcConnected = svcState.connected,
                     pcName = svcState.pcName.ifBlank { prefs.pcName.ifBlank { "Windows PC" } },
                     transportLabel = svcState.transport.label,
+                    rttMs = svcState.rttMs,
                     onPickFileAction = { action, persistence ->
                         dispatchFiles(uris, action, persistence)
                     },
@@ -158,276 +188,542 @@ class ShareDispatchActivity : ComponentActivity() {
     }
 }
 
+private data class ShareBatchPreview(
+    val title: String,
+    val totalBytes: Long,
+    val imageThumb: ImageBitmap?,
+    val hasDoc: Boolean
+)
+
+private fun querySharePreview(context: Context, uris: List<Uri>): ShareBatchPreview {
+    if (uris.isEmpty()) return ShareBatchPreview("", 0L, null, false)
+    val cr = context.contentResolver
+    val names = mutableListOf<String>()
+    var total = 0L
+    var thumb: ImageBitmap? = null
+    var hasDoc = false
+
+    uris.forEach { uri ->
+        var displayName: String? = null
+        var size = 0L
+        try {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val si = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (ni >= 0) displayName = c.getString(ni)
+                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                }
+            }
+        } catch (_: Throwable) {}
+        if (displayName.isNullOrBlank()) {
+            displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "File"
+        }
+        names.add(displayName!!)
+        if (size > 0) total += size
+
+        val mime = try { cr.getType(uri) } catch (_: Throwable) { null }.orEmpty()
+        val isImg = mime.startsWith("image/", ignoreCase = true) ||
+            displayName!!.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic")
+        if (isImg && thumb == null) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                val targetPx = 128
+                if (bounds.outWidth > targetPx || bounds.outHeight > targetPx) {
+                    val halfW = bounds.outWidth / 2
+                    val halfH = bounds.outHeight / 2
+                    while ((halfW / sample) >= targetPx && (halfH / sample) >= targetPx) {
+                        sample *= 2
+                    }
+                }
+                cr.openInputStream(uri)?.use { ins ->
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+                    thumb = BitmapFactory.decodeStream(ins, null, opts)?.asImageBitmap()
+                }
+            } catch (_: Throwable) {}
+        } else if (!isImg) {
+            hasDoc = true
+        }
+    }
+
+    val title = when (names.size) {
+        1 -> names[0]
+        2 -> "${names[0]} & ${names[1]}"
+        else -> "${names[0]} + ${names.size - 1} more"
+    }
+    return ShareBatchPreview(title, total, thumb, hasDoc || thumb == null)
+}
+
 @Composable
-private fun ShareBottomSheetUi(
+private fun ShareBentoSheetUi(
     uris: List<Uri>,
     sharedText: String?,
     pcConnected: Boolean,
     pcName: String,
     transportLabel: String,
+    rttMs: Double,
     onPickFileAction: (action: String, persistence: String) -> Unit,
     onSendTextToClipboard: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val p = LocalBpPalette.current
-    val sheetShape = RoundedCornerShape(28.dp)
-    val sheetBg = if (p.isLight) {
-        Brush.verticalGradient(listOf(Color(0xFAFFFFFF), Color(0xF5EFF4F2)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xF50E1B22), Color(0xFA060D12)))
-    }
-    val rimBrush = Brush.linearGradient(
-        if (p.isLight) listOf(Color(0x30101816), p.accentBorder, Color(0x18101816))
-        else listOf(Color.White.copy(0.24f), p.accentBorder, Color.White.copy(0.06f))
-    )
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var visible by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<ShareBatchPreview?>(null) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0x78000000))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
+    LaunchedEffect(Unit) { visible = true }
+    LaunchedEffect(uris) {
+        if (uris.isNotEmpty()) {
+            preview = withContext(Dispatchers.IO) { querySharePreview(context, uris) }
+        }
+    }
+
+    fun dismissSmooth(after: () -> Unit = onDismiss) {
+        scope.launch {
+            visible = false
+            delay(170)
+            after()
+        }
+    }
+
+    val sheetShape = RoundedCornerShape(30.dp)
+    val sheetGlassBrush = if (p.isLight) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xDEF8FBFF),
+                Color(0xC8EAF2FC),
+                Color(0xD8F4F8FE)
             ),
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-                .clip(sheetShape)
-                .background(sheetBg)
-                .border(1.dp, rimBrush, sheetShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+            start = Offset(0f, 0f),
+            end = Offset(900f, 1200f)
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xD6262933),
+                Color(0xC4171922),
+                Color(0xD61C1E28)
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(900f, 1200f)
+        )
+    }
+    val sheetRimBrush = if (p.isLight) {
+        Brush.verticalGradient(listOf(Color(0xEBFFFFFF), Color(0x58FFFFFF)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0x4AFFFFFF), Color(0x16FFFFFF)))
+    }
+    val previewGlassFill = if (p.isLight) Color(0xADFFFFFF) else Color(0x782A2C36)
+    val previewGlassRim = if (p.isLight) Color(0xE0FFFFFF) else Color(0x2DFFFFFF)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Soft airy scrim so blurred app behind glows gently through the frosted glass
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(160))
         ) {
-            // Sleek Drag Handle Pill
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(40.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(p.textMuted.copy(alpha = 0.45f))
+                    .fillMaxSize()
+                    .background(if (p.isLight) Color(0x3D0A0F1A) else Color(0x5E05070B))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { dismissSmooth() }
             )
+        }
 
-            Spacer(Modifier.height(14.dp))
-
-            // Clean Non-Overlapping Header Row
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+        // Animated Frosted Translucent Bento Bottom Sheet (Variant B: Compact 1 + 2x2 Grid)
+        AnimatedVisibility(
+            visible = visible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(
+                initialOffsetY = { it / 2 },
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f)
+            ) + fadeIn(tween(190)),
+            exit = slideOutVertically(
+                targetOffsetY = { it / 2 },
+                animationSpec = tween(160)
+            ) + fadeOut(tween(150))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .shadow(
+                        elevation = 24.dp,
+                        shape = sheetShape,
+                        ambientColor = Color(0x38000000),
+                        spotColor = Color(0x30000000)
+                    )
+                    .clip(sheetShape)
+                    .background(sheetGlassBrush)
+                    .border(1.2.dp, sheetRimBrush, sheetShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp)
             ) {
+                // Grabber Pill
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(p.accentSoft)
-                        .border(1.dp, p.accentBorder, RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center
+                        .align(Alignment.CenterHorizontally)
+                        .width(38.dp)
+                        .height(4.5.dp)
+                        .clip(CircleShape)
+                        .background(p.textMuted.copy(alpha = 0.42f))
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                // Header Row: Blue Upload Orb + Title/Live Status + 44dp Close
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    BrokenPhoneLogoMark(accent = p.accent, secondary = p.secondary, sizeDp = 22)
-                }
-
-                Spacer(Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (uris.isNotEmpty()) {
-                            if (uris.size == 1) "Send 1 file to $pcName" else "Send ${uris.size} files to $pcName"
-                        } else "Send to $pcName",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = p.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .shadow(6.dp, CircleShape, ambientColor = Color(0x44007AFF), spotColor = Color(0x44007AFF))
+                            .clip(CircleShape)
+                            .background(Brush.verticalGradient(listOf(Color(0xFF2892FF), Color(0xFF006AE6)))),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (pcConnected) p.accent else p.crimson)
-                        )
+                        SendUpVectorIcon(Color.White, 19)
+                    }
+
+                    Spacer(Modifier.width(11.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (pcConnected) "Connected via $transportLabel · Pick PC action"
-                            else "PC offline — connect BrokenPhone first",
-                            fontSize = 11.5.sp,
-                            color = if (pcConnected) p.textSecondary else p.crimson,
+                            text = if (uris.isNotEmpty()) {
+                                if (uris.size == 1) "Send 1 file to $pcName" else "Send ${uris.size} files to $pcName"
+                            } else "Send to $pcName",
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = p.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (pcConnected) p.green else p.red)
+                            )
+                            val sizeLabel = preview?.totalBytes?.takeIf { it > 0 }?.let { " · ${formatShareSize(it)}" } ?: ""
+                            val rttLabel = if (rttMs > 0.1) " · ${"%.1f".format(rttMs)} ms" else ""
+                            Text(
+                                text = if (pcConnected) "$transportLabel$rttLabel$sizeLabel"
+                                else "PC offline — open BrokenPhone first",
+                                fontSize = 12.sp,
+                                color = if (pcConnected) p.textSecondary else p.redText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+
+                    AppleCloseCircleButton(onClick = { dismissSmooth() })
                 }
 
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.height(12.dp))
 
-                // Crisp circular dismiss button (never collides with subtitle!)
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(p.glassSubTileBg)
-                        .border(1.dp, p.glassSubTileBorder, CircleShape)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CloseVectorIcon(p.textSecondary, 14)
+                if (uris.isNotEmpty()) {
+                    // Frosted Translucent File Preview Strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(previewGlassFill)
+                            .border(1.dp, previewGlassRim, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        val thumb = preview?.imageThumb
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                        if (preview?.hasDoc != false) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (p.isLight) Color(0xCCFFFFFF) else p.well)
+                                    .border(0.7.dp, previewGlassRim, RoundedCornerShape(8.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                DocVectorIcon(p.accentText, 16)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = preview?.title?.ifBlank { "${uris.size} file(s)" } ?: "${uris.size} file(s)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val bytesStr = preview?.totalBytes?.takeIf { it > 0 }?.let { formatShareSize(it) } ?: "Ready to send"
+                            Text(
+                                text = "${uris.size} ${if (uris.size == 1) "file" else "files"} · $bytesStr",
+                                fontSize = 11.5.sp,
+                                color = p.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // TOP FULL-WIDTH FROSTED GLASS CARD (Variant B): Floating Card on PC
+                    val blueGlassBg = Brush.verticalGradient(
+                        listOf(
+                            p.pastelBlueBg.copy(alpha = if (p.isLight) 0.72f else 0.76f),
+                            p.pastelBlueBg.copy(alpha = if (p.isLight) 0.88f else 0.86f)
+                        )
+                    )
+                    val blueGlassRim = Brush.verticalGradient(
+                        listOf(
+                            if (p.isLight) Color(0xE8FFFFFF) else Color(0x3CFFFFFF),
+                            p.pastelBlueBorder
+                        )
+                    )
+                    val heroCardShape = RoundedCornerShape(18.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let {
+                                if (p.isLight) it.shadow(4.dp, heroCardShape, ambientColor = Color(0x18007AFF), spotColor = Color(0x14000000))
+                                else it
+                            }
+                            .clip(heroCardShape)
+                            .background(blueGlassBg)
+                            .border(1.dp, blueGlassRim, heroCardShape)
+                            .applePressClickable(enabled = pcConnected) {
+                                onPickFileAction(ProtocolConstants.ACTION_FLOATING_CARD, ProtocolConstants.PERSIST_TEMP)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BlueSquircle(sizeDp = 38.dp, cornerDp = 11.dp) { c -> FloatingCardVectorIcon(c, 19) }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Floating Card on PC",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.textPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Drag into any app · Ctrl+Alt+V",
+                                fontSize = 12.sp,
+                                color = p.pastelBlueSub,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 1.5.dp)
+                            )
+                        }
+                        ChevronRightIcon(p.accentText, 16)
+                    }
+
+                    Spacer(Modifier.height(9.dp))
+
+                    // SYMMETRICAL 2x2 FROSTED TRANSLUCENT PASTEL BENTO GRID (Variant B)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        FrostedBentoTileCard(
+                            title = "Save to Default",
+                            subtitle = "Documents\\BrokenPhone",
+                            bgColor = p.pastelGreenBg,
+                            borderColor = p.pastelGreenBorder,
+                            subColor = p.pastelGreenSub,
+                            enabled = pcConnected,
+                            icon = { GreenSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> FolderSaveVectorIcon(c, 17) } },
+                            onClick = { onPickFileAction(ProtocolConstants.ACTION_SAVE_DEFAULT, ProtocolConstants.PERSIST_PERMANENT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FrostedBentoTileCard(
+                            title = "Choose Location",
+                            subtitle = "Windows Save As",
+                            bgColor = p.pastelTealBg,
+                            borderColor = p.pastelTealBorder,
+                            subColor = p.pastelTealSub,
+                            enabled = pcConnected,
+                            icon = { TealSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> FolderPickVectorIcon(c, 17) } },
+                            onClick = { onPickFileAction(ProtocolConstants.ACTION_SAVE_AS, ProtocolConstants.PERSIST_PERMANENT) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(Modifier.height(9.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        FrostedBentoTileCard(
+                            title = "PC Clipboard",
+                            subtitle = "Paste with Ctrl+V",
+                            bgColor = p.pastelIndigoBg,
+                            borderColor = p.pastelIndigoBorder,
+                            subColor = p.pastelIndigoSub,
+                            enabled = pcConnected,
+                            icon = { IndigoSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> CopyVectorIcon(c, 16) } },
+                            onClick = { onPickFileAction(ProtocolConstants.ACTION_COPY_CLIPBOARD, ProtocolConstants.PERSIST_TEMP) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FrostedBentoTileCard(
+                            title = "Open on PC",
+                            subtitle = "Default PC viewer",
+                            bgColor = p.pastelCoralBg,
+                            borderColor = p.pastelCoralBorder,
+                            subColor = p.pastelCoralSub,
+                            enabled = pcConnected,
+                            icon = { CoralSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> OpenExternalVectorIcon(c, 16) } },
+                            onClick = { onPickFileAction(ProtocolConstants.ACTION_OPEN_DIRECT, ProtocolConstants.PERSIST_TEMP) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else if (!sharedText.isNullOrBlank()) {
+                    val indigoBg = Brush.verticalGradient(
+                        listOf(
+                            p.pastelIndigoBg.copy(alpha = if (p.isLight) 0.72f else 0.76f),
+                            p.pastelIndigoBg.copy(alpha = if (p.isLight) 0.88f else 0.86f)
+                        )
+                    )
+                    val indigoRim = Brush.verticalGradient(
+                        listOf(if (p.isLight) Color(0xE8FFFFFF) else Color(0x36FFFFFF), p.pastelIndigoBorder)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(indigoBg)
+                            .border(1.dp, indigoRim, RoundedCornerShape(18.dp))
+                            .applePressClickable(enabled = pcConnected) { onSendTextToClipboard(sharedText) }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        IndigoSquircle(sizeDp = 38.dp, cornerDp = 11.dp) { c -> ClipboardVectorIcon(c, 18) }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Send Link / Text to PC Clipboard",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.textPrimary
+                            )
+                            Text(
+                                text = sharedText.take(90),
+                                fontSize = 12.sp,
+                                color = p.pastelIndigoSub,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        ChevronRightIcon(p.indigoText, 16)
+                    }
+                } else {
+                    Text(
+                        text = "No shareable content detected.",
+                        color = p.textSecondary,
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
                 }
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            if (uris.isNotEmpty()) {
-                ShareChoiceRow(
-                    title = "Floating Card on PC",
-                    subtitle = "Drag straight into any app + Ctrl+Alt+V Smart Paste",
-                    badge = "TEMP",
-                    highlighted = true,
-                    enabled = pcConnected,
-                    icon = { c -> FloatingCardVectorIcon(c, 19) },
-                    onClick = { onPickFileAction(ProtocolConstants.ACTION_FLOATING_CARD, ProtocolConstants.PERSIST_TEMP) }
-                )
-                Spacer(Modifier.height(9.dp))
-                ShareChoiceRow(
-                    title = "Save to PC Default Folder",
-                    subtitle = "Saves straight into your configured PC folder",
-                    badge = "KEEP",
-                    highlighted = false,
-                    enabled = pcConnected,
-                    icon = { c -> FolderSaveVectorIcon(c, 19) },
-                    onClick = { onPickFileAction(ProtocolConstants.ACTION_SAVE_DEFAULT, ProtocolConstants.PERSIST_PERMANENT) }
-                )
-                Spacer(Modifier.height(9.dp))
-                ShareChoiceRow(
-                    title = "Choose Save Location on PC",
-                    subtitle = "Opens Windows Save As dialog to pick any folder",
-                    badge = "PICK",
-                    highlighted = false,
-                    enabled = pcConnected,
-                    icon = { c -> FolderPickVectorIcon(c, 19) },
-                    onClick = { onPickFileAction(ProtocolConstants.ACTION_SAVE_AS, ProtocolConstants.PERSIST_PERMANENT) }
-                )
-                Spacer(Modifier.height(9.dp))
-                ShareChoiceRow(
-                    title = "Copy to PC Clipboard",
-                    subtitle = "Press Ctrl+V in File Explorer, WhatsApp or any app",
-                    badge = "COPY",
-                    highlighted = false,
-                    enabled = pcConnected,
-                    icon = { c -> CopyVectorIcon(c, 18) },
-                    onClick = { onPickFileAction(ProtocolConstants.ACTION_COPY_CLIPBOARD, ProtocolConstants.PERSIST_TEMP) }
-                )
-                Spacer(Modifier.height(9.dp))
-                ShareChoiceRow(
-                    title = "Open Directly on PC",
-                    subtitle = "Opens immediately in your laptop's default viewer",
-                    badge = "OPEN",
-                    highlighted = false,
-                    enabled = pcConnected,
-                    icon = { c -> OpenExternalVectorIcon(c, 18) },
-                    onClick = { onPickFileAction(ProtocolConstants.ACTION_OPEN_DIRECT, ProtocolConstants.PERSIST_TEMP) }
-                )
-            } else if (!sharedText.isNullOrBlank()) {
-                ShareChoiceRow(
-                    title = "Send Link / Text to PC Clipboard",
-                    subtitle = sharedText.take(90),
-                    badge = "CLIP",
-                    highlighted = true,
-                    enabled = pcConnected,
-                    icon = { c -> ClipboardVectorIcon(c, 19) },
-                    onClick = { onSendTextToClipboard(sharedText) }
-                )
-            } else {
-                Text("No shareable content detected.", color = p.textSecondary, fontSize = 13.sp)
             }
         }
     }
 }
 
 @Composable
-private fun ShareChoiceRow(
+private fun FrostedBentoTileCard(
     title: String,
     subtitle: String,
-    badge: String,
-    highlighted: Boolean,
+    bgColor: Color,
+    borderColor: Color,
+    subColor: Color,
     enabled: Boolean,
-    icon: @Composable (Color) -> Unit,
-    onClick: () -> Unit
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val p = LocalBpPalette.current
-    val shape = RoundedCornerShape(16.dp)
-    val bg = if (highlighted) p.accentSoft else p.glassSubTileBg
-    val bdr = if (highlighted) p.accentBorder else p.glassSubTileBorder
-    val iconColor = if (!enabled) p.textMuted else if (highlighted) p.accent else p.secondary
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .border(1.dp, bdr, shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val tileShape = RoundedCornerShape(18.dp)
+    val glassFill = Brush.verticalGradient(
+        listOf(
+            bgColor.copy(alpha = if (p.isLight) 0.72f else 0.76f),
+            bgColor.copy(alpha = if (p.isLight) 0.88f else 0.88f)
+        )
+    )
+    val glassRim = Brush.verticalGradient(
+        listOf(
+            if (p.isLight) Color(0xE6FFFFFF) else Color(0x34FFFFFF),
+            borderColor
+        )
+    )
+    Column(
+        modifier = modifier
+            .let {
+                if (p.isLight) it.shadow(3.5.dp, tileShape, ambientColor = Color(0x16000000), spotColor = Color(0x12000000))
+                else it
+            }
+            .clip(tileShape)
+            .background(glassFill)
+            .border(1.dp, glassRim, tileShape)
+            .applePressClickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (highlighted) p.accent.copy(alpha = 0.16f) else p.secondarySoft)
-                .border(1.dp, if (highlighted) p.accentBorder else p.secondaryBorder.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            icon(iconColor)
-        }
-
-        Spacer(Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
+        icon()
+        Column {
             Text(
                 text = title,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (enabled) p.textPrimary else p.textMuted,
+                fontWeight = FontWeight.Bold,
+                color = p.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 fontSize = 11.5.sp,
-                color = p.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(Modifier.width(10.dp))
-
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (highlighted) p.accent else p.surfaceRaised)
-                .border(1.dp, if (highlighted) Color.Transparent else p.glassSubTileBorder, RoundedCornerShape(8.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        ) {
-            Text(
-                text = badge,
-                fontFamily = BrokenPhoneThemes.MonoFamily,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (highlighted) p.accentFg else p.textSecondary
+                color = subColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.5.dp)
             )
         }
     }
+}
+
+private fun formatShareSize(b: Long): String = when {
+    b < 1024 -> "$b B"
+    b < 1024 * 1024 -> String.format("%.1f KB", b / 1024.0)
+    else -> String.format("%.1f MB", b / (1024.0 * 1024.0))
 }

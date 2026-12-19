@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional release tag (e.g. v1.0.4) to publish a GitHub Release manually'
+        description: 'Optional release tag (e.g. v2.0.1) to publish a GitHub Release manually'
         required: false
         default: ''
 
@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build & Test Windows App (.NET 8)
+    name: Build, Test & Package Windows (.exe, .msi, Portable)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -29,7 +29,34 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Build Native Windows 11 Shell Extension (Optional)
+      - name: Install WiX Toolset v5 & Verify Inno Setup 6
+        shell: pwsh
+        run: |
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$dotnetTools;$env:PATH"
+          $dotnetTools | Out-File -FilePath $env:GITHUB_PATH -Append
+          dotnet tool install --global wix --version 5.0.2
+          wix --version
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found." }
+          Write-Host "Found ISCC: $iscc"
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Native Windows 11 Shell Extension
         shell: pwsh
         continue-on-error: true
         run: |
@@ -41,30 +68,21 @@ jobs:
       - name: Run Automated Test Suite
         run: dotnet test windows/BrokenPhone.Tests/BrokenPhone.Tests.csproj -c Release --no-build --logger "console;verbosity=normal"
 
-      - name: Publish Standalone Single-File BrokenPhone.exe (Self-Contained win-x64)
+      - name: Resolve Numeric App Version
+        shell: pwsh
         run: |
-          dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
-            -c Release `
-            -r win-x64 `
-            --self-contained true `
-            -p:PublishSingleFile=true `
-            -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:EnableCompressionInSingleFile=true `
-            -p:DebugType=None `
-            -p:DebugSymbols=false `
-            -o release-win-standalone
+          $rawTag = "${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}"
+          if ($rawTag -match '^v?(\d+\.\d+\.\d+)') {
+            $ver = $Matches[1]
+          } else {
+            [xml]$csproj = Get-Content "windows/BrokenPhone.App/BrokenPhone.App.csproj"
+            $ver = ($csproj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1)
+            if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "2.0.0" }
+          }
+          Write-Host "Using Windows Package Version: $ver"
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Publish Slim Portable Package (Framework-Dependent win-x64)
-        run: |
-          dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
-            -c Release `
-            -r win-x64 `
-            --self-contained false `
-            -p:DebugType=None `
-            -p:DebugSymbols=false `
-            -o release-win-portable
-
-      - name: Publish Self-Contained App Payload for Windows Installer
+      - name: Publish Self-Contained App Payload (for EXE & MSI Installers)
         run: |
           dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
             -c Release `
@@ -73,32 +91,78 @@ jobs:
             -p:PublishSingleFile=false `
             -p:DebugType=None `
             -p:DebugSymbols=false `
-            -o release-win-setup-app
+            -o release-win-app
 
-      - name: Build Windows Setup Installer (BrokenPhone-Windows-x64-Setup.exe)
+      - name: Build Self-Contained Portable Edition (Zero Signing / Zero Install)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path windows/BrokenPhone.Setup/Payload | Out-Null
-          Compress-Archive -Path "release-win-setup-app/*" -DestinationPath "windows/BrokenPhone.Setup/Payload/BrokenPhone.zip" -CompressionLevel Optimal -Force
-          dotnet publish windows/BrokenPhone.Setup/BrokenPhone.Setup.csproj `
+          dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
             -p:PublishSingleFile=true `
             -p:IncludeNativeLibrariesForSelfExtract=true `
             -p:EnableCompressionInSingleFile=true `
+            -p:ExcludeShellExt=true `
             -p:DebugType=None `
             -p:DebugSymbols=false `
-            -o release-win-setup
+            -o release-win-portable
 
-      - name: Stage Windows Release Assets
+          Set-Content -Path "release-win-portable/portable.mode" -Value "Portable mode enabled: settings and staging stay inside ./Data." -Encoding UTF8
+          @(
+            "BrokenPhone v$env:APP_VERSION - Portable Edition (Windows x64, Self-Contained)"
+            "=========================================================================="
+            "- No installation, no .NET runtime download, and no signing required."
+            "- Extract this folder anywhere and run BrokenPhone.exe directly."
+            "- Because 'portable.mode' is present next to BrokenPhone.exe, your config"
+            "  and temporary staging are stored locally in './Data' without modifying"
+            "  Windows Registry, Start Menu, or Explorer menus automatically."
+          ) | Set-Content -Path "release-win-portable/README-Portable.txt" -Encoding UTF8
+
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Compress-Archive -Path "release-win-portable/*" -DestinationPath "dist-windows/BrokenPhone-Windows-x64-Portable.zip" -CompressionLevel Optimal -Force
+
+      - name: Build Standard Windows Setup Installer (Inno Setup .exe)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
-          Copy-Item "release-win-setup/BrokenPhone-Setup.exe" "dist-windows/BrokenPhone-Windows-x64-Setup.exe"
-          Copy-Item "release-win-standalone/BrokenPhone.exe" "dist-windows/BrokenPhone-Windows-x64-Standalone.exe"
-          Compress-Archive -Path "release-win-portable/*" -DestinationPath "dist-windows/BrokenPhone-Windows-x64-Portable.zip" -Force
-          Get-ChildItem dist-windows | Format-Table Name, Length
+          $stageAbs = (Resolve-Path "release-win-app").Path
+          $distAbs = (Resolve-Path "dist-windows").Path
+          $built = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            & "$env:ISCC_PATH" `
+              "/DMyAppVersion=$env:APP_VERSION" `
+              "/DSourceDir=$stageAbs" `
+              "/DOutputDir=$distAbs" `
+              "/DOutputBaseFilename=BrokenPhone-Windows-x64-Setup" `
+              "windows/installer/BrokenPhone.iss"
+            if ($LASTEXITCODE -eq 0) { $built = $true; break }
+            Write-Warning "ISCC attempt $attempt failed; retrying in 2s..."
+            Start-Sleep -Seconds 2
+          }
+          if (-not $built) { exit 1 }
+
+      - name: Build Standard Windows Installer (WiX v5 .msi)
+        shell: pwsh
+        run: |
+          $stageAbs = (Resolve-Path "release-win-app").Path
+          $iconAbs = (Resolve-Path "windows/BrokenPhone.App/Assets/BrokenPhone.ico").Path
+          $licAbs = (Resolve-Path "windows/installer/License.rtf").Path
+          wix build `
+            -arch x64 `
+            -pdbtype none `
+            -ext WixToolset.UI.wixext `
+            -ext WixToolset.Util.wixext `
+            -d "ProductVersion=$env:APP_VERSION" `
+            -d "PublishDir=$stageAbs" `
+            -d "IconPath=$iconAbs" `
+            -d "LicenseRtf=$licAbs" `
+            -o "dist-windows/BrokenPhone-Windows-x64.msi" `
+            "windows/installer/BrokenPhone.wxs"
+
+      - name: Inspect Staged Windows Release Assets
+        shell: pwsh
+        run: |
+          Get-ChildItem dist-windows | Select-Object Name, @{N="SizeMB";E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -114,7 +178,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -149,7 +213,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [ build-windows, build-android ]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -170,7 +234,11 @@ jobs:
       - name: Rename Versioned Assets & Generate SHA256SUMS
         shell: bash
         run: |
-          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}"
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}"
+          if [ -z "$TAG" ]; then
+            VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n 1)
+            TAG="v${VER:-2.0.1}"
+          fi
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           cd release-assets
           mv BrokenPhone-Android.apk "BrokenPhone-Android-${TAG}.apk"
@@ -183,7 +251,8 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: BrokenPhone ${{ env.RELEASE_TAG }}
-          overwrite_files: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             ## BrokenPhone ${{ env.RELEASE_TAG }}
@@ -191,18 +260,20 @@ jobs:
             All-in-one **Phone ↔ Windows Bridge** uniting **On-Demand Wireless Microphone** (100% `BrokenMic` parity), **Two-Way Clipboard Sync** (text, links & images + LSPosed background bypass), and **Clutter-Free Hybrid File Transfer** (Floating Drop Card, `Ctrl+Alt+V` Smart Paste, Win11 Top-Level Right-Click Menu, Quick-Drop Edge Dock, and 1-Tap Android Quick-Folder Inbox) on top of a 4-tier auto-switching transport mesh (**USB ADB → LAN Wi-Fi → Tailscale → Bluetooth RFCOMM**).
 
             ### Downloads
-            - **`BrokenPhone-Windows-x64-Setup.exe`** — **Recommended** Windows 11/10 x64 installer (no .NET runtime required; installs cleanly to `%LOCALAPPDATA%\Programs\BrokenPhone`, creates Desktop + Start Menu + `SendTo` shortcuts, configures Explorer context menu, enables silent tray auto-start, and adds a clean uninstaller).
+            - **`BrokenPhone-Windows-x64-Setup.exe`** — **Recommended** standard Windows 11/10 x64 installer (self-contained, no .NET install required; Inno Setup wizard supporting All-Users `Program Files` or Per-User install, Start Menu + Desktop + `SendTo` shortcuts with taskbar pinning support, Explorer right-click menu, silent tray auto-start, and clean uninstaller).
+            - **`BrokenPhone-Windows-x64.msi`** — Standard Windows Installer `.msi` package (self-contained, per-machine `Program Files` install with Repair/Modify/Remove in Windows Installed Apps and `msiexec` support).
+            - **`BrokenPhone-Windows-x64-Portable.zip`** — True self-contained portable edition (no install, no .NET runtime, and no signing required; keeps config and staging locally inside `./Data`).
             - **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** — Android 10–16 app + embedded Vector/LSPosed module + offline QR scanner in a single APK.
             - **`SHA256SUMS.txt`** — SHA-256 verification checksums.
 
             ### First-Time Setup
-            1. Run **`BrokenPhone-Windows-x64-Setup.exe`** on Windows (optional: click **Enable** under `Files` settings to register the native Windows 11 top-level right-click menu; click **Install** under `Mic` for VB-CABLE virtual microphone routing).
+            1. Install **`BrokenPhone-Windows-x64-Setup.exe`** (or **`.msi`** / **`Portable.zip`**) on Windows. Optional: click **Enable** under `Files` settings to register the native Windows 11 top-level right-click menu; click **Install** under `Mic` for VB-CABLE virtual microphone routing.
             2. Install **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** on your Android phone and tap **Scan QR** in the `Core` tab to pair instantly.
             3. **Root/LSPosed users:** Enable **BrokenPhone** in Vector/LSPosed for **System Framework (`android`)** and tap **Apply 1-Tap KernelSU Optimizations** in Settings for background clipboard sync, Doze immunity, and pre-emptive mic yield.
             4. Flip the **Master Switch** ON — your phone and PC stay connected seamlessly over Wi-Fi, Tailscale, USB, or Bluetooth!
           files: |
             release-assets/BrokenPhone-Windows-x64-Setup.exe
-            release-assets/BrokenPhone-Windows-x64-Standalone.exe
+            release-assets/BrokenPhone-Windows-x64.msi
             release-assets/BrokenPhone-Windows-x64-Portable.zip
             release-assets/BrokenPhone-Android-*.apk
             release-assets/SHA256SUMS.txt

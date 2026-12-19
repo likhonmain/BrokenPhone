@@ -2,8 +2,8 @@ package com.likhon.brokenphone.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -16,28 +16,33 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -46,240 +51,636 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.sin
 
-@Composable
-fun LiquidAuroraBackground(isMasterOn: Boolean, isLive: Boolean, isWarn: Boolean) {
-    val p = LocalBpPalette.current
-    val infinite = rememberInfiniteTransition(label = "Aurora")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.2831855f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "AuroraPhase"
+// ============================================================================
+//  APPLE-GRADE SPRING INTERACTION MODIFIER
+// ============================================================================
+
+fun Modifier.applePressClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.968f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        label = "ApplePressScale"
     )
-
-    val lightScale = if (p.isLight) 0.48f else 1.0f
-    val alphaScale by animateFloatAsState(
-        targetValue = when {
-            !isMasterOn -> 0.32f * lightScale
-            isLive -> 1.15f * lightScale
-            else -> 0.86f * lightScale
-        },
-        animationSpec = tween(500),
-        label = "AuroraAlpha"
+    val alpha by animateFloatAsState(
+        targetValue = if (!enabled) 0.45f else if (pressed) 0.88f else 1f,
+        animationSpec = tween(120),
+        label = "ApplePressAlpha"
     )
-
-    val topOrbColor by animateColorAsState(
-        targetValue = if (isWarn) p.amber else p.auroraOrb1,
-        animationSpec = tween(450),
-        label = "TopOrbColor"
-    )
-
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-
-        // Orb 1 (Top-Right Accent Aura)
-        val c1 = Offset(
-            x = w * (0.86f + 0.08f * cos(phase)),
-            y = h * (0.09f + 0.04f * sin(phase))
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            this.alpha = alpha
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = onClick
         )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(topOrbColor.copy(alpha = 0.24f * alphaScale), Color.Transparent),
-                center = c1,
-                radius = w * 0.78f
-            ),
-            radius = w * 0.78f,
-            center = c1
-        )
-
-        // Orb 2 (Mid-Left Secondary Teal/Blue Aura)
-        val c2 = Offset(
-            x = w * (0.08f + 0.07f * sin(phase * 0.8f)),
-            y = h * (0.44f + 0.05f * cos(phase * 0.7f))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(p.auroraOrb2.copy(alpha = 0.19f * alphaScale), Color.Transparent),
-                center = c2,
-                radius = w * 0.72f
-            ),
-            radius = w * 0.72f,
-            center = c2
-        )
-
-        // Orb 3 (Bottom-Right Soft Mist)
-        val c3 = Offset(
-            x = w * (0.82f - 0.06f * sin(phase)),
-            y = h * (0.88f + 0.03f * cos(phase))
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(p.auroraOrb3.copy(alpha = 0.15f * alphaScale), Color.Transparent),
-                center = c3,
-                radius = w * 0.65f
-            ),
-            radius = w * 0.65f,
-            center = c3
-        )
-    }
 }
 
+// ============================================================================
+//  CONTENT LAYER SURFACES (Solid, Calm, Zero Glass, Zero Neon Borders)
+// ============================================================================
+
 @Composable
-fun LiquidGlassCard(
+fun InsetCard(
     modifier: Modifier = Modifier,
-    isHero: Boolean = false,
-    accentBorder: Color? = null,
+    padding: PaddingValues = PaddingValues(0.dp),
     onClick: (() -> Unit)? = null,
-    content: @Composable BoxScope.() -> Unit
+    content: @Composable ColumnScope.() -> Unit
 ) {
     val p = LocalBpPalette.current
-    val shape = RoundedCornerShape(24.dp)
-    val bgBrush = Brush.linearGradient(
-        colors = if (isHero) listOf(p.glassHeroTop, p.glassHeroBottom) else listOf(p.glassCardTop, p.glassCardBottom),
-        start = Offset(0f, 0f),
-        end = Offset(600f, 900f)
-    )
-    val rimBrush = if (accentBorder != null) {
-        Brush.linearGradient(
-            colors = listOf(
-                if (p.isLight) p.border else Color.White.copy(alpha = 0.24f),
-                accentBorder,
-                if (p.isLight) p.border else Color.White.copy(alpha = 0.05f)
-            )
-        )
-    } else if (p.isLight) {
-        Brush.linearGradient(
-            colors = listOf(Color(0x38101816), p.accent.copy(alpha = 0.16f), Color(0x18101816))
-        )
-    } else {
-        Brush.linearGradient(
-            colors = listOf(Color.White.copy(alpha = 0.20f), p.accent.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f))
-        )
-    }
+    val shape = RoundedCornerShape(20.dp)
+    val baseMod = modifier
+        .fillMaxWidth()
+        .let {
+            if (p.isLight) it.shadow(elevation = 2.dp, shape = shape, ambientColor = Color(0x14000000), spotColor = Color(0x12000000))
+            else it
+        }
+        .clip(shape)
+        .background(p.surface)
+        .let { if (onClick != null) it.applePressClickable(pressedScale = 0.982f, onClick = onClick) else it }
+        .padding(padding)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bgBrush)
-            .border(1.dp, rimBrush, shape)
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(16.dp),
-        content = content
-    )
+    Column(modifier = baseMod, content = content)
 }
 
 @Composable
-fun PowerRingOrb(isOn: Boolean, isLive: Boolean, isWarn: Boolean, onClick: () -> Unit) {
+fun InsetSectionHeader(
+    title: String,
+    trailing: String? = null,
+    trailingColor: Color? = null,
+    topPadding: Dp = 14.dp
+) {
     val p = LocalBpPalette.current
-    val infinite = rememberInfiniteTransition(label = "PowerPulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1750, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "PulseProgress"
-    )
-
-    val ringColor by animateColorAsState(
-        targetValue = when {
-            !isOn -> p.textMuted.copy(alpha = 0.65f)
-            isWarn -> p.amber
-            isLive -> p.accent
-            else -> p.secondary
-        },
-        animationSpec = tween(260),
-        label = "PowerColor"
-    )
-
-    Box(
+    Row(
         modifier = Modifier
-            .size(62.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 6.dp, top = topPadding, bottom = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val baseR = size.minDimension * 0.42f
-
-            if (isLive) {
-                val pr = baseR + (size.minDimension * 0.16f) * pulse
-                drawCircle(
-                    color = ringColor.copy(alpha = (1f - pulse) * 0.55f),
-                    radius = pr,
-                    center = center,
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
-
-            if (isOn) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(ringColor.copy(alpha = 0.30f), Color.Transparent),
-                        center = center,
-                        radius = baseR * 1.38f
-                    ),
-                    radius = baseR * 1.38f,
-                    center = center
-                )
-            }
-
-            val orbBase = if (p.isLight) Color(0xF0FFFFFF) else Color(0xBB061015)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = if (isOn)
-                        listOf(Color.White.copy(alpha = if (p.isLight) 0.6f else 0.18f), ringColor.copy(alpha = 0.22f), orbBase)
-                    else
-                        listOf(Color(0x22FFFFFF), orbBase),
-                    center = Offset(center.x - baseR * 0.25f, center.y - baseR * 0.25f),
-                    radius = baseR * 1.4f
-                ),
-                radius = baseR,
-                center = center
-            )
-
-            drawCircle(
-                color = ringColor,
-                radius = baseR,
-                center = center,
-                style = Stroke(width = 1.6.dp.toPx())
-            )
-
-            val glyphR = baseR * 0.42f
-            val sw = 2.4.dp.toPx()
-            val glyphCol = if (isOn) ringColor else p.textSecondary
-            drawArc(
-                color = glyphCol,
-                startAngle = -52f,
-                sweepAngle = 284f,
-                useCenter = false,
-                topLeft = Offset(center.x - glyphR, center.y - glyphR),
-                size = Size(glyphR * 2f, glyphR * 2f),
-                style = Stroke(width = sw, cap = StrokeCap.Round)
-            )
-            drawLine(
-                color = glyphCol,
-                start = Offset(center.x, center.y - glyphR * 1.18f),
-                end = Offset(center.x, center.y - glyphR * 0.12f),
-                strokeWidth = sw,
-                cap = StrokeCap.Round
+        Text(
+            text = title.uppercase(),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.35.sp,
+            color = p.textSecondary
+        )
+        if (!trailing.isNullOrBlank()) {
+            Text(
+                text = trailing,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = trailingColor ?: p.textSecondary
             )
         }
     }
 }
 
 @Composable
-fun LiquidAcousticVisualizer(
+fun InsetHairline(startIndent: Dp = 58.dp) {
+    val p = LocalBpPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = startIndent)
+            .height(0.6.dp)
+            .background(p.separator)
+    )
+}
+
+@Composable
+fun SquircleIconBadge(
+    topColor: Color,
+    bottomColor: Color = topColor,
+    sizeDp: Dp = 32.dp,
+    cornerDp: Dp = 9.dp,
+    icon: @Composable (Color) -> Unit
+) {
+    val shape = RoundedCornerShape(cornerDp)
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(topColor, bottomColor))),
+        contentAlignment = Alignment.Center
+    ) {
+        icon(Color.White)
+    }
+}
+
+// Semantic Badge Factories (Apple / OnePlus vibrant jewel squircles)
+@Composable fun BlueSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFF1A88FF), Color(0xFF006AE6), sizeDp, cornerDp, icon)
+@Composable fun CoralSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFFFF6D3F), Color(0xFFE8481C), sizeDp, cornerDp, icon)
+@Composable fun IndigoSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFF7065EE), Color(0xFF5148CF), sizeDp, cornerDp, icon)
+@Composable fun GreenSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFF2FC356), Color(0xFF1E9B3F), sizeDp, cornerDp, icon)
+@Composable fun TealSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFF12A7B5), Color(0xFF007F8C), sizeDp, cornerDp, icon)
+@Composable fun AmberSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFFF59E0B), Color(0xFFD97706), sizeDp, cornerDp, icon)
+@Composable fun RedSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFFF04842), Color(0xFFD32924), sizeDp, cornerDp, icon)
+@Composable fun SlateSquircle(sizeDp: Dp = 32.dp, cornerDp: Dp = 9.dp, icon: @Composable (Color) -> Unit) =
+    SquircleIconBadge(Color(0xFF636366), Color(0xFF48484A), sizeDp, cornerDp, icon)
+
+// ============================================================================
+//  APPLE CONTROLS (Filled Spring Switch, Sliding Segmented Control, Buttons)
+// ============================================================================
+
+@Composable
+fun AppleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val p = LocalBpPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val trackBg by animateColorAsState(
+        targetValue = if (checked) p.switchOn else p.switchOff,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "SwitchTrackBg"
+    )
+    val thumbWidth by animateDpAsState(
+        targetValue = if (pressed) 29.dp else 25.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        label = "SwitchThumbWidth"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) (45.dp - thumbWidth) else 0.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+        label = "SwitchThumbOffset"
+    )
+
+    Box(
+        modifier = modifier
+            .width(50.dp)
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(trackBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) { onCheckedChange(!checked) }
+            .padding(2.5.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(thumbWidth)
+                .height(25.dp)
+                .shadow(elevation = 3.dp, shape = CircleShape, ambientColor = Color(0x38000000), spotColor = Color(0x38000000))
+                .clip(CircleShape)
+                .background(Color.White)
+        )
+    }
+}
+
+/**
+ * True Apple Segmented Control with a SINGLE gliding spring pill indicator!
+ * Smoothly slides between 2, 3, or 4 options (e.g. 12h / 24h / 48h / 7d, 5/10/15/25 MB, Opus/PCM16).
+ */
+@Composable
+fun <T> AppleSegmentedControl(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val p = LocalBpPalette.current
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val trackShape = RoundedCornerShape(10.dp)
+    val thumbShape = RoundedCornerShape(8.dp)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(trackShape)
+            .background(p.segTrack)
+            .padding(3.dp)
+    ) {
+        val count = options.size.coerceAtLeast(1)
+        val segmentWidth = maxWidth / count
+        val thumbOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+            label = "SegmentedThumbOffset"
+        )
+
+        // Single Gliding Pill Indicator
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .shadow(
+                    elevation = if (p.isLight) 2.5.dp else 1.dp,
+                    shape = thumbShape,
+                    ambientColor = Color(0x28000000),
+                    spotColor = Color(0x24000000)
+                )
+                .clip(thumbShape)
+                .background(p.segThumb)
+        )
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEachIndexed { index, (value, label) ->
+                val isSelected = index == selectedIndex
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) p.textPrimary else p.textSecondary,
+                    animationSpec = tween(180),
+                    label = "SegTextCol"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(value) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppleProminentButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    fillColor: Color? = null,
+    contentColor: Color? = null,
+    leadingIcon: (@Composable (Color) -> Unit)? = null
+) {
+    val p = LocalBpPalette.current
+    val bg = fillColor ?: p.accentFill
+    val fg = contentColor ?: p.accentFg
+    Row(
+        modifier = modifier
+            .heightIn(min = 46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .applePressClickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            leadingIcon(fg)
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(
+            text = text,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun AppleTintedButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    bgColor: Color? = null,
+    fgColor: Color? = null,
+    enabled: Boolean = true,
+    leadingIcon: (@Composable (Color) -> Unit)? = null
+) {
+    val p = LocalBpPalette.current
+    val bg = bgColor ?: p.accentSoft
+    val fg = fgColor ?: p.accentText
+    Row(
+        modifier = modifier
+            .heightIn(min = 46.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .applePressClickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            leadingIcon(fg)
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun AppleNeutralButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable (Color) -> Unit)? = null
+) {
+    val p = LocalBpPalette.current
+    AppleTintedButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        bgColor = p.fillSubtle,
+        fgColor = p.textPrimary,
+        leadingIcon = leadingIcon
+    )
+}
+
+@Composable
+fun ApplePowerCircleButton(
+    isOn: Boolean,
+    isLive: Boolean,
+    isWarn: Boolean,
+    onClick: () -> Unit
+) {
+    val p = LocalBpPalette.current
+    val bg by animateColorAsState(
+        targetValue = when {
+            !isOn -> p.fillSubtle
+            isWarn -> p.amber
+            isLive -> p.red
+            else -> p.accentFill
+        },
+        animationSpec = tween(240),
+        label = "PowerBtnBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (isOn) Color.White else p.textSecondary,
+        animationSpec = tween(240),
+        label = "PowerBtnFg"
+    )
+
+    Box(
+        modifier = Modifier
+            .size(50.dp)
+            .let {
+                if (isOn) it.shadow(elevation = 8.dp, shape = CircleShape, ambientColor = bg.copy(alpha = 0.45f), spotColor = bg.copy(alpha = 0.45f))
+                else it
+            }
+            .clip(CircleShape)
+            .background(bg)
+            .applePressClickable(pressedScale = 0.92f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        PowerVectorIcon(fg, 22)
+    }
+}
+
+@Composable
+fun AppleStatusPill(
+    text: String,
+    bgColor: Color,
+    fgColor: Color,
+    showDot: Boolean = false,
+    pulseDot: Boolean = false
+) {
+    val dotAlpha = if (pulseDot) {
+        val inf = rememberInfiniteTransition(label = "StatusPulse")
+        inf.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "PulseAlpha"
+        ).value
+    } else 1f
+
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(bgColor)
+            .padding(horizontal = 10.dp, vertical = 5.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.5.dp)
+    ) {
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(fgColor.copy(alpha = dotAlpha))
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fgColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun AppleToggleRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    leading: (@Composable () -> Unit)? = null
+) {
+    val p = LocalBpPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 54.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (leading != null) {
+            leading()
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = p.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.5.sp,
+                    color = p.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.5.dp)
+                )
+            }
+        }
+        AppleSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+fun AppleNavRow(
+    title: String,
+    subtitle: String? = null,
+    subtitleMono: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    showChevron: Boolean = true,
+    onClick: (() -> Unit)? = null
+) {
+    val p = LocalBpPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .let { if (onClick != null) it.applePressClickable(pressedScale = 0.988f, onClick = onClick) else it }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (leading != null) leading()
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = p.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontFamily = if (subtitleMono) BrokenPhoneThemes.MonoFamily else null,
+                    fontSize = if (subtitleMono) 12.sp else 12.5.sp,
+                    color = p.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.5.dp)
+                )
+            }
+        }
+        if (trailing != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), content = trailing)
+        }
+        if (showChevron) {
+            ChevronRightIcon(p.textMuted, 15)
+        }
+    }
+}
+
+@Composable
+fun AppleInsetTextField(
+    label: String,
+    value: String,
+    placeholder: String,
+    onValueChange: (String) -> Unit
+) {
+    val p = LocalBpPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = p.textSecondary
+        )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontFamily = BrokenPhoneThemes.MonoFamily,
+                    fontSize = 14.5.sp,
+                    color = p.textMuted
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                cursorBrush = SolidColor(p.accent),
+                textStyle = TextStyle(
+                    fontFamily = BrokenPhoneThemes.MonoFamily,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = p.textPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+fun AppleCloseCircleButton(onClick: () -> Unit) {
+    val p = LocalBpPalette.current
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .applePressClickable(pressedScale = 0.90f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(p.fillSubtle),
+            contentAlignment = Alignment.Center
+        ) {
+            CloseVectorIcon(p.textSecondary, 13)
+        }
+    }
+}
+
+// ============================================================================
+//  SIGNATURE INSTRUMENT: ACOUSTIC WAVEFORM MONITOR + TELEMETRY STRIP
+// ============================================================================
+
+@Composable
+fun StudioAcousticVisualizer(
     rmsLevel: Float,
     isLive: Boolean,
     isStandby: Boolean,
@@ -289,7 +690,7 @@ fun LiquidAcousticVisualizer(
 ) {
     val p = LocalBpPalette.current
     val barCount = 32
-    val bars = remember { FloatArray(barCount) { 0.08f } }
+    val bars = remember { FloatArray(barCount) { 0.10f } }
     var tick by remember { mutableLongStateOf(0L) }
     val latestRms by rememberUpdatedState(rmsLevel)
     val latestLive by rememberUpdatedState(isLive)
@@ -308,14 +709,14 @@ fun LiquidAcousticVisualizer(
                             val mod = 0.52f +
                                 0.24f * sin(phase * 2.0f + i * 0.48f) +
                                 0.18f * cos(phase * 3.1f - i * 0.31f)
-                            val energy = max(0.11f, amp * 1.15f + 0.08f)
-                            (energy * mod * (0.45f + 0.65f * centerWeight)).coerceIn(0.08f, 0.98f)
+                            val energy = max(0.14f, amp * 1.15f + 0.10f)
+                            (energy * mod * (0.45f + 0.65f * centerWeight)).coerceIn(0.10f, 0.98f)
                         }
-                        latestStandby -> (0.09f + 0.03f * sin(phase * 0.8f + i * 0.28f)).coerceIn(0.06f, 0.16f)
-                        else -> 0.06f
+                        latestStandby -> (0.12f + 0.04f * sin(phase * 0.8f + i * 0.28f)).coerceIn(0.08f, 0.20f)
+                        else -> 0.08f
                     }
                     val cur = bars[i]
-                    val alpha = if (target > cur) 0.34f else 0.15f
+                    val alpha = if (target > cur) 0.34f else 0.16f
                     bars[i] = cur + (target - cur) * alpha
                 }
                 tick++
@@ -324,9 +725,9 @@ fun LiquidAcousticVisualizer(
     }
 
     val dbText = when {
-        !isMasterOn -> "OFF"
-        isYielded -> "YIELDED"
-        isMuted -> "MUTED"
+        !isMasterOn -> "Off"
+        isYielded -> "Yielded"
+        isMuted -> "Muted"
         isLive -> {
             val db = if (rmsLevel > 0.0001f) (20.0 * log10(rmsLevel.toDouble())).coerceIn(-60.0, 0.0) else -60.0
             "${"%.1f".format(db)} dBFS"
@@ -336,18 +737,17 @@ fun LiquidAcousticVisualizer(
 
     val dbColor = when {
         !isMasterOn -> p.textMuted
-        isYielded || isMuted -> p.amber
-        isLive -> p.accent
-        else -> p.secondary
+        isYielded || isMuted -> p.amberText
+        isLive -> p.redText
+        else -> p.tealText
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(15.dp))
             .background(p.well)
-            .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 13.dp, vertical = 11.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -355,40 +755,38 @@ fun LiquidAcousticVisualizer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "ACOUSTIC INPUT",
-                fontFamily = BrokenPhoneThemes.MonoFamily,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.8.sp,
+                text = "Acoustic Input",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = p.textSecondary
             )
             Text(
                 text = dbText,
                 fontFamily = BrokenPhoneThemes.MonoFamily,
-                fontSize = 11.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = dbColor
             )
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(46.dp)
         ) {
             @Suppress("UNUSED_VARIABLE")
             val frame = tick
-            val gap = 3.5.dp.toPx()
-            val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
+            val gap = 3.2.dp.toPx()
+            val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2.2f)
             val brush = when {
-                isMuted || isYielded -> Brush.verticalGradient(listOf(p.amber.copy(0.70f), p.amber.copy(0.28f)))
-                !isMasterOn -> Brush.verticalGradient(listOf(p.textMuted.copy(0.42f), p.textMuted.copy(0.20f)))
-                isStandby -> Brush.verticalGradient(listOf(p.secondary.copy(0.65f), p.secondary.copy(0.24f)))
-                else -> Brush.verticalGradient(listOf(p.accent, p.secondary))
+                isMuted || isYielded -> Brush.verticalGradient(listOf(p.amber, p.amber.copy(alpha = 0.45f)))
+                !isMasterOn -> Brush.verticalGradient(listOf(p.textMuted.copy(alpha = 0.40f), p.textMuted.copy(alpha = 0.22f)))
+                isStandby -> Brush.verticalGradient(listOf(p.teal.copy(alpha = 0.72f), p.teal.copy(alpha = 0.30f)))
+                else -> Brush.verticalGradient(listOf(p.coral, p.red))
             }
             for (i in 0 until barCount) {
                 val hFrac = bars[i]
-                val bh = max(4.dp.toPx(), hFrac * (size.height - 4.dp.toPx()))
+                val bh = max(4.5.dp.toPx(), hFrac * (size.height - 4.dp.toPx()))
                 val x = i * (barW + gap)
                 val y = (size.height - bh) / 2f
                 drawRoundRect(
@@ -403,430 +801,196 @@ fun LiquidAcousticVisualizer(
 }
 
 @Composable
-fun TelemetryTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    valueColor: Color? = null,
-    onClick: (() -> Unit)? = null
+fun HairlineTelemetryStrip(
+    items: List<Triple<String, String, Color?>>
 ) {
     val p = LocalBpPalette.current
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.glassSubTileBg)
-            .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(14.dp))
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(horizontal = 10.dp, vertical = 9.dp)
-    ) {
-        Text(
-            text = label,
-            fontFamily = BrokenPhoneThemes.MonoFamily,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.4.sp,
-            color = p.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = value,
-            fontFamily = BrokenPhoneThemes.MonoFamily,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = valueColor ?: p.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun TransportMeshTile(
-    title: String,
-    subtitle: String,
-    active: Boolean,
-    ready: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null
-) {
-    val p = LocalBpPalette.current
-    val bg = if (active) p.accentSoft else p.glassSubTileBg
-    val borderCol = if (active) p.accentBorder else p.glassSubTileBorder
-    val titleCol = if (active) p.accent else if (ready) p.textPrimary else p.textSecondary
-    val subCol = when {
-        active -> p.textPrimary
-        ready -> p.secondary
-        else -> p.textMuted
-    }
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .border(1.dp, borderCol, RoundedCornerShape(14.dp))
-            .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-            .padding(vertical = 9.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = title,
-            fontSize = 11.5.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-            color = titleCol,
-            maxLines = 1
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = subtitle,
-            fontFamily = BrokenPhoneThemes.MonoFamily,
-            fontSize = 9.5.sp,
-            color = subCol,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-fun GlassTextField(
-    label: String,
-    value: String,
-    placeholder: String,
-    onValueChange: (String) -> Unit
-) {
-    val p = LocalBpPalette.current
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = p.textSecondary
-        )
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            placeholder = {
-                Text(placeholder, fontFamily = BrokenPhoneThemes.MonoFamily, fontSize = 13.sp, color = p.textMuted)
-            },
-            textStyle = TextStyle(
-                fontFamily = BrokenPhoneThemes.MonoFamily,
-                fontSize = 13.sp,
-                color = p.textPrimary
-            ),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = p.glassInputBg,
-                unfocusedContainerColor = p.glassInputBg,
-                focusedBorderColor = p.accent,
-                unfocusedBorderColor = p.border,
-                cursorColor = p.accent
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-fun AccentGradientButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    leadingIcon: (@Composable (Color) -> Unit)? = null
-) {
-    val p = LocalBpPalette.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Brush.horizontalGradient(listOf(p.accent, p.secondary)))
-            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 13.dp, horizontal = 14.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (leadingIcon != null) {
-            leadingIcon(p.accentFg)
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(
-            text = text,
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.5.sp,
-            color = p.accentFg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun GlassActionPill(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    highlighted: Boolean = false,
-    accentColor: Color? = null,
-    leadingIcon: (@Composable (Color) -> Unit)? = null
-) {
-    val p = LocalBpPalette.current
-    val col = accentColor ?: if (highlighted) p.secondary else p.textPrimary
-    val bg = if (highlighted) col.copy(alpha = 0.16f) else p.glassSubTileBg
-    val bdr = if (highlighted) col.copy(alpha = 0.50f) else p.border
-
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .border(1.dp, bdr, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (leadingIcon != null) {
-            leadingIcon(if (highlighted) col else p.textSecondary)
-            Spacer(Modifier.width(7.dp))
-        }
-        Text(
-            text = text,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (highlighted) col else p.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-fun LiquidToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    leadingIcon: (@Composable (Color) -> Unit)? = null
-) {
-    val p = LocalBpPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onCheckedChange(!checked) }
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(p.separator))
         Row(
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (leadingIcon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(if (checked) p.accentSoft else p.glassSubTileBg)
-                        .border(1.dp, if (checked) p.accentBorder else p.glassSubTileBorder, RoundedCornerShape(11.dp)),
-                    contentAlignment = Alignment.Center
+            items.forEachIndexed { idx, (label, value, color) ->
+                if (idx > 0) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.6.dp)
+                            .height(26.dp)
+                            .background(p.separator)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    leadingIcon(if (checked) p.accent else p.textSecondary)
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.textSecondary,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = value,
+                        fontFamily = BrokenPhoneThemes.MonoFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = color ?: p.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-            Column {
-                Text(
-                    text = title,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.textPrimary
-                )
-                Text(
-                    text = subtitle,
-                    fontSize = 11.5.sp,
-                    color = p.textSecondary,
-                    modifier = Modifier.padding(top = 1.dp)
-                )
-            }
         }
-        LiquidGlassSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(p.separator))
     }
 }
 
-@Composable
-fun LiquidGlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val p = LocalBpPalette.current
-    val trackBg by animateColorAsState(
-        targetValue = if (checked) p.accentSoft else p.glassSubTileBg,
-        animationSpec = tween(220),
-        label = "SwitchTrack"
-    )
-    val trackBorder by animateColorAsState(
-        targetValue = if (checked) p.accent else p.border,
-        animationSpec = tween(220),
-        label = "SwitchBorder"
-    )
-    val thumbColor by animateColorAsState(
-        targetValue = if (checked) p.accent else p.textSecondary.copy(alpha = 0.85f),
-        animationSpec = tween(220),
-        label = "SwitchThumb"
-    )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
-        label = "SwitchOffset"
-    )
-
-    Box(
-        modifier = Modifier
-            .width(48.dp)
-            .height(28.dp)
-            .clip(CircleShape)
-            .background(trackBg)
-            .border(1.dp, trackBorder, CircleShape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onCheckedChange(!checked) }
-            .padding(4.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(
-            modifier = Modifier
-                .offset(x = thumbOffset)
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(thumbColor)
-        )
-    }
-}
-
-@Composable
-fun GlassHairlineDivider() {
-    val p = LocalBpPalette.current
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(p.glassSubTileBorder)
-    )
-}
-
-@Composable
-fun SectionOverline(text: String, trailing: String? = null, trailingColor: Color? = null) {
-    val p = LocalBpPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = text,
-            fontFamily = BrokenPhoneThemes.MonoFamily,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.65.sp,
-            color = p.textSecondary
-        )
-        if (!trailing.isNullOrBlank()) {
-            Text(
-                text = trailing,
-                fontFamily = BrokenPhoneThemes.MonoFamily,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = trailingColor ?: p.accent
-            )
-        }
-    }
-}
+// ============================================================================
+//  FUNCTIONAL LAYER: FLOATING LIQUID GLASS DOCK WITH GLIDING SPRING PILL
+// ============================================================================
 
 @Composable
 fun FloatingGlassDock(
     selectedTab: Int,
     pendingInboxCount: Int,
-    onSelectTab: (Int) -> Unit
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val p = LocalBpPalette.current
-    val dockShape = RoundedCornerShape(28.dp)
-    Row(
-        modifier = Modifier
+    val dockShape = RoundedCornerShape(30.dp)
+    val pillShape = RoundedCornerShape(25.dp)
+    val dockGlassBrush = if (p.isLight) {
+        Brush.verticalGradient(listOf(Color(0xD6FFFFFF), Color(0xC2EDF3FB)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xD22B2E38), Color(0xC41A1C24)))
+    }
+    val dockRimBrush = if (p.isLight) {
+        Brush.verticalGradient(listOf(Color(0xF2FFFFFF), Color(0x4DFFFFFF)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0x4EFFFFFF), Color(0x16FFFFFF)))
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
             .fillMaxWidth()
-            .clip(dockShape)
-            .background(Brush.verticalGradient(listOf(p.glassDockTop, p.glassDockBottom)))
-            .border(
-                1.dp,
-                Brush.verticalGradient(
-                    if (p.isLight) listOf(Color(0x30101816), Color(0x18101816))
-                    else listOf(Color.White.copy(0.22f), Color.White.copy(0.06f))
-                ),
-                dockShape
+            .shadow(
+                elevation = if (p.isLight) 16.dp else 20.dp,
+                shape = dockShape,
+                ambientColor = Color(0x28000000),
+                spotColor = Color(0x24000000)
             )
-            .padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+            .clip(dockShape)
+            .background(dockGlassBrush)
+            .border(1.1.dp, dockRimBrush, dockShape)
+            .padding(5.dp)
     ) {
-        DockTabButton("Core", selectedTab == 0, false, { onSelectTab(0) }, Modifier.weight(1f)) { c ->
-            CoreHubVectorIcon(c, 18)
-        }
-        DockTabButton("Mic", selectedTab == 1, false, { onSelectTab(1) }, Modifier.weight(1f)) { c ->
-            MicVectorIcon(c, 18)
-        }
-        DockTabButton("Clip", selectedTab == 2, false, { onSelectTab(2) }, Modifier.weight(1f)) { c ->
-            ClipboardVectorIcon(c, 18)
-        }
-        DockTabButton("Files", selectedTab == 3, pendingInboxCount > 0, { onSelectTab(3) }, Modifier.weight(1f)) { c ->
-            FilesVectorIcon(c, 18)
-        }
-        DockTabButton("Settings", selectedTab == 4, false, { onSelectTab(4) }, Modifier.weight(1f)) { c ->
-            SlidersVectorIcon(c, 18)
+        val tabCount = 5
+        val slotWidth = maxWidth / tabCount
+        val pillOffset by animateDpAsState(
+            targetValue = slotWidth * selectedTab.coerceIn(0, tabCount - 1),
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = 440f),
+            label = "DockPillSlide"
+        )
+
+        // Single Gliding Active Glass Capsule
+        Box(
+            modifier = Modifier
+                .offset(x = pillOffset)
+                .width(slotWidth)
+                .height(48.dp)
+                .clip(pillShape)
+                .background(p.glassActivePill)
+        )
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            DockTabSlot("Core", selectedTab == 0, 0, { onSelectTab(0) }, Modifier.weight(1f)) { c, sel ->
+                if (sel) HubFilledIcon(c, 19) else HubVectorIcon(c, 19)
+            }
+            DockTabSlot("Mic", selectedTab == 1, 0, { onSelectTab(1) }, Modifier.weight(1f)) { c, sel ->
+                if (sel) MicFilledIcon(c, 19) else MicVectorIcon(c, 19)
+            }
+            DockTabSlot("Clip", selectedTab == 2, 0, { onSelectTab(2) }, Modifier.weight(1f)) { c, sel ->
+                if (sel) ClipboardFilledIcon(c, 19) else ClipboardVectorIcon(c, 19)
+            }
+            DockTabSlot("Files", selectedTab == 3, pendingInboxCount, { onSelectTab(3) }, Modifier.weight(1f)) { c, sel ->
+                if (sel) FilesFilledIcon(c, 19) else FilesVectorIcon(c, 19)
+            }
+            DockTabSlot("Settings", selectedTab == 4, 0, { onSelectTab(4) }, Modifier.weight(1f)) { c, sel ->
+                if (sel) SlidersFilledIcon(c, 19) else SlidersVectorIcon(c, 19)
+            }
         }
     }
 }
 
 @Composable
-private fun DockTabButton(
+private fun DockTabSlot(
     label: String,
     selected: Boolean,
-    showBadge: Boolean,
+    badgeCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    icon: @Composable (Color) -> Unit
+    icon: @Composable (Color, Boolean) -> Unit
 ) {
     val p = LocalBpPalette.current
-    val itemShape = RoundedCornerShape(22.dp)
-    val fg by animateColorAsState(if (selected) p.accent else p.textSecondary, tween(200), label = "DockFg")
-    val bg by animateColorAsState(if (selected) p.accentSoft else Color.Transparent, tween(200), label = "DockBg")
-    val border by animateColorAsState(if (selected) p.accentBorder else Color.Transparent, tween(200), label = "DockBorder")
+    val fg by animateColorAsState(
+        targetValue = if (selected) p.accentText else p.textSecondary,
+        animationSpec = tween(200),
+        label = "DockTabFg"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.06f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+        label = "DockIconScale"
+    )
 
     Column(
         modifier = modifier
-            .clip(itemShape)
-            .background(bg)
-            .border(1.dp, border, itemShape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 2.dp),
+            .height(48.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.Center
     ) {
-        Box {
-            icon(fg)
-            if (showBadge) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                scaleX = iconScale
+                scaleY = iconScale
+            }
+        ) {
+            icon(fg, selected)
+            if (badgeCount > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-2).dp)
-                        .size(7.dp)
+                        .offset(x = 8.dp, y = (-4).dp)
+                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                         .clip(CircleShape)
-                        .background(p.accent)
-                )
+                        .background(Color(0xFFFF3B30))
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (badgeCount > 9) "9+" else "$badgeCount",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        lineHeight = 12.sp
+                    )
+                }
             }
         }
+        Spacer(Modifier.height(2.5.dp))
         Text(
             text = label,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = fg,
             maxLines = 1
@@ -835,210 +999,243 @@ private fun DockTabButton(
 }
 
 // ============================================================================
-//  CRISP CUSTOM CANVAS VECTOR ICONS (Zero icon-font dependencies!)
+//  CRISP UNIFORM-STROKE & FILLED VECTOR ICONS (Zero External Icon Fonts)
 // ============================================================================
 
 @Composable
-fun BrokenPhoneLogoMark(accent: Color, secondary: Color, sizeDp: Int = 24) {
+fun PowerVectorIcon(color: Color, sizeDp: Int = 20) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val w = size.width
-        val h = size.height
-        val sw = (sizeDp * 0.088f).dp.toPx()
-
-        // Upper-right PC display
-        drawRoundRect(
-            color = secondary,
-            topLeft = Offset(w * 0.38f, h * 0.14f),
-            size = Size(w * 0.52f, h * 0.42f),
-            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
-            style = Stroke(width = sw)
-        )
-        drawLine(secondary, Offset(w * 0.56f, h * 0.64f), Offset(w * 0.78f, h * 0.64f), sw, StrokeCap.Round)
-
-        // Lower-left Smartphone cutout + accent frame
-        drawRoundRect(
-            color = Color(0xFF071016),
-            topLeft = Offset(w * 0.10f, h * 0.30f),
-            size = Size(w * 0.42f, h * 0.56f),
-            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f)
-        )
-        drawRoundRect(
-            color = accent,
-            topLeft = Offset(w * 0.10f, h * 0.30f),
-            size = Size(w * 0.42f, h * 0.56f),
-            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
-            style = Stroke(width = sw)
-        )
-
-        // Bridge arrow inside phone
-        val arrow = Path().apply {
-            moveTo(w * 0.23f, h * 0.66f)
-            lineTo(w * 0.39f, h * 0.50f)
-            moveTo(w * 0.29f, h * 0.50f)
-            lineTo(w * 0.39f, h * 0.50f)
-            lineTo(w * 0.39f, h * 0.60f)
-        }
-        drawPath(arrow, accent, style = Stroke(sw * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
-
-@Composable
-fun CoreHubVectorIcon(color: Color, sizeDp: Int) {
-    Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
-        val c = Offset(w * 0.5f, h * 0.5f)
-        drawCircle(color, w * 0.15f, c)
-        drawCircle(color, w * 0.38f, c, style = Stroke(sw))
-        drawLine(color, Offset(w * 0.5f, h * 0.04f), Offset(w * 0.5f, h * 0.15f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.5f, h * 0.85f), Offset(w * 0.5f, h * 0.96f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.04f, h * 0.5f), Offset(w * 0.15f, h * 0.5f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.85f, h * 0.5f), Offset(w * 0.96f, h * 0.5f), sw, StrokeCap.Round)
-    }
-}
-
-@Composable
-fun MicVectorIcon(color: Color, sizeDp: Int) {
-    Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.34f, h * 0.08f),
-            size = Size(w * 0.32f, h * 0.48f),
-            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f),
-            style = Stroke(width = sw)
-        )
+        val sw = 2.3.dp.toPx()
+        val r = size.minDimension * 0.38f
+        val c = Offset(size.width / 2f, size.height / 2f)
         drawArc(
             color = color,
-            startAngle = 0f,
-            sweepAngle = 180f,
+            startAngle = -52f,
+            sweepAngle = 284f,
             useCenter = false,
-            topLeft = Offset(w * 0.20f, h * 0.22f),
-            size = Size(w * 0.60f, h * 0.52f),
+            topLeft = Offset(c.x - r, c.y - r),
+            size = Size(r * 2f, r * 2f),
             style = Stroke(width = sw, cap = StrokeCap.Round)
         )
-        drawLine(color, Offset(w * 0.5f, h * 0.74f), Offset(w * 0.5f, h * 0.92f), sw, StrokeCap.Round)
+        drawLine(color, Offset(c.x, c.y - r * 1.15f), Offset(c.x, c.y - r * 0.08f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun LaptopVectorIcon(color: Color, sizeDp: Int = 19) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.14f, h * 0.18f),
+            size = Size(w * 0.72f, h * 0.50f),
+            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+            style = Stroke(sw)
+        )
+        drawLine(color, Offset(w * 0.08f, h * 0.80f), Offset(w * 0.92f, h * 0.80f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun UsbVectorIcon(color: Color, sizeDp: Int = 16) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.8.dp.toPx()
+        val w = size.width; val h = size.height
+        drawLine(color, Offset(w * 0.22f, h * 0.78f), Offset(w * 0.78f, h * 0.22f), sw, StrokeCap.Round)
+        drawCircle(color, w * 0.10f, Offset(w * 0.20f, h * 0.80f))
+        drawCircle(color, w * 0.09f, Offset(w * 0.42f, h * 0.30f), style = Stroke(sw))
+        drawLine(color, Offset(w * 0.42f, h * 0.39f), Offset(w * 0.32f, h * 0.68f), sw * 0.85f, StrokeCap.Round)
+        drawRect(color, Offset(w * 0.68f, h * 0.56f), Size(w * 0.16f, h * 0.16f))
+        drawLine(color, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.72f, h * 0.64f), sw * 0.85f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun WifiVectorIcon(color: Color, sizeDp: Int = 16) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
+        drawArc(color, 225f, 90f, false, Offset(w * 0.08f, h * 0.18f), Size(w * 0.84f, h * 0.84f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawArc(color, 225f, 90f, false, Offset(w * 0.24f, h * 0.36f), Size(w * 0.52f, h * 0.52f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawCircle(color, w * 0.08f, Offset(w * 0.50f, h * 0.78f))
+    }
+}
+
+@Composable
+fun BluetoothVectorIcon(color: Color, sizeDp: Int = 16) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.28f, h * 0.30f)
+            lineTo(w * 0.74f, h * 0.70f)
+            lineTo(w * 0.50f, h * 0.90f)
+            lineTo(w * 0.50f, h * 0.10f)
+            lineTo(w * 0.74f, h * 0.30f)
+            lineTo(w * 0.28f, h * 0.70f)
+        }
+        drawPath(path, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun HubVectorIcon(color: Color, sizeDp: Int = 19) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height; val c = Offset(w * 0.5f, h * 0.5f)
+        drawCircle(color, w * 0.14f, c)
+        drawCircle(color, w * 0.36f, c, style = Stroke(sw))
+        drawLine(color, Offset(w * 0.5f, h * 0.06f), Offset(w * 0.5f, h * 0.15f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.5f, h * 0.85f), Offset(w * 0.5f, h * 0.94f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.06f, h * 0.5f), Offset(w * 0.15f, h * 0.5f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.85f, h * 0.5f), Offset(w * 0.94f, h * 0.5f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun HubFilledIcon(color: Color, sizeDp: Int = 19) {
+    val bg = LocalBpPalette.current.glassBg
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val c = Offset(size.width * 0.5f, size.height * 0.5f)
+        drawCircle(color, size.minDimension * 0.42f, c)
+        drawCircle(bg, size.minDimension * 0.18f, c)
+        drawCircle(color, size.minDimension * 0.09f, c)
+    }
+}
+
+@Composable
+fun MicVectorIcon(color: Color, sizeDp: Int = 18) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
+        drawRoundRect(color, Offset(w * 0.34f, h * 0.08f), Size(w * 0.32f, h * 0.46f), CornerRadius(w * 0.16f, w * 0.16f), style = Stroke(sw))
+        drawArc(color, 0f, 180f, false, Offset(w * 0.20f, h * 0.22f), Size(w * 0.60f, h * 0.50f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawLine(color, Offset(w * 0.5f, h * 0.72f), Offset(w * 0.5f, h * 0.92f), sw, StrokeCap.Round)
         drawLine(color, Offset(w * 0.34f, h * 0.92f), Offset(w * 0.66f, h * 0.92f), sw, StrokeCap.Round)
     }
 }
 
 @Composable
-fun MuteVectorIcon(color: Color, muted: Boolean, sizeDp: Int) {
+fun MicFilledIcon(color: Color, sizeDp: Int = 19) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.35f, h * 0.10f),
-            size = Size(w * 0.30f, h * 0.44f),
-            cornerRadius = CornerRadius(w * 0.15f, w * 0.15f),
-            style = Stroke(width = sw)
-        )
-        drawArc(
-            color = color,
-            startAngle = 0f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(w * 0.20f, h * 0.24f),
-            size = Size(w * 0.60f, h * 0.48f),
-            style = Stroke(width = sw, cap = StrokeCap.Round)
-        )
-        drawLine(color, Offset(w * 0.5f, h * 0.72f), Offset(w * 0.5f, h * 0.90f), sw, StrokeCap.Round)
-        if (muted) {
-            drawLine(color, Offset(w * 0.14f, h * 0.14f), Offset(w * 0.86f, h * 0.86f), sw, StrokeCap.Round)
-        }
+        val sw = 2.0.dp.toPx()
+        val w = size.width; val h = size.height
+        drawRoundRect(color, Offset(w * 0.34f, h * 0.08f), Size(w * 0.32f, h * 0.48f), CornerRadius(w * 0.16f, w * 0.16f))
+        drawArc(color, 0f, 180f, false, Offset(w * 0.20f, h * 0.22f), Size(w * 0.60f, h * 0.50f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawLine(color, Offset(w * 0.5f, h * 0.72f), Offset(w * 0.5f, h * 0.92f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.34f, h * 0.92f), Offset(w * 0.66f, h * 0.92f), sw, StrokeCap.Round)
     }
 }
 
 @Composable
-fun ClipboardVectorIcon(color: Color, sizeDp: Int) {
+fun MuteVectorIcon(color: Color, muted: Boolean, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
+        drawRoundRect(color, Offset(w * 0.35f, h * 0.10f), Size(w * 0.30f, h * 0.44f), CornerRadius(w * 0.15f, w * 0.15f), style = Stroke(sw))
+        drawArc(color, 0f, 180f, false, Offset(w * 0.20f, h * 0.24f), Size(w * 0.60f, h * 0.48f), style = Stroke(sw, cap = StrokeCap.Round))
+        drawLine(color, Offset(w * 0.5f, h * 0.72f), Offset(w * 0.5f, h * 0.90f), sw, StrokeCap.Round)
+        if (muted) drawLine(color, Offset(w * 0.14f, h * 0.14f), Offset(w * 0.86f, h * 0.86f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun ClipboardVectorIcon(color: Color, sizeDp: Int = 18) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.85.dp.toPx()
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.18f, h * 0.18f),
-            size = Size(w * 0.64f, h * 0.74f),
-            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f),
-            style = Stroke(width = sw)
-        )
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.34f, h * 0.08f),
-            size = Size(w * 0.32f, h * 0.18f),
-            cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
-            style = Stroke(width = sw)
-        )
+        val w = size.width; val h = size.height
+        drawRoundRect(color, Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.74f), CornerRadius(w * 0.13f, w * 0.13f), style = Stroke(sw))
+        drawRoundRect(color, Offset(w * 0.34f, h * 0.08f), Size(w * 0.32f, h * 0.16f), CornerRadius(w * 0.07f, w * 0.07f), style = Stroke(sw))
         drawLine(color, Offset(w * 0.32f, h * 0.48f), Offset(w * 0.68f, h * 0.48f), sw, StrokeCap.Round)
         drawLine(color, Offset(w * 0.32f, h * 0.68f), Offset(w * 0.58f, h * 0.68f), sw, StrokeCap.Round)
     }
 }
 
 @Composable
-fun FilesVectorIcon(color: Color, sizeDp: Int) {
+fun ClipboardFilledIcon(color: Color, sizeDp: Int = 19) {
+    val bg = LocalBpPalette.current.glassBg
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val w = size.width; val h = size.height
+        drawRoundRect(color, Offset(w * 0.17f, h * 0.18f), Size(w * 0.66f, h * 0.74f), CornerRadius(w * 0.14f, w * 0.14f))
+        drawRoundRect(color, Offset(w * 0.32f, h * 0.08f), Size(w * 0.36f, h * 0.18f), CornerRadius(w * 0.08f, w * 0.08f))
+        val sw = 1.8.dp.toPx()
+        drawLine(bg, Offset(w * 0.32f, h * 0.48f), Offset(w * 0.68f, h * 0.48f), sw, StrokeCap.Round)
+        drawLine(bg, Offset(w * 0.32f, h * 0.66f), Offset(w * 0.56f, h * 0.66f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun FilesVectorIcon(color: Color, sizeDp: Int = 18) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.85.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val path = Path().apply {
-            moveTo(w * 0.12f, h * 0.24f)
-            lineTo(w * 0.40f, h * 0.24f)
-            lineTo(w * 0.49f, h * 0.34f)
-            lineTo(w * 0.88f, h * 0.34f)
-            lineTo(w * 0.88f, h * 0.82f)
-            lineTo(w * 0.12f, h * 0.82f)
-            close()
+            moveTo(w * 0.12f, h * 0.24f); lineTo(w * 0.40f, h * 0.24f); lineTo(w * 0.49f, h * 0.34f)
+            lineTo(w * 0.88f, h * 0.34f); lineTo(w * 0.88f, h * 0.82f); lineTo(w * 0.12f, h * 0.82f); close()
         }
         drawPath(path, color, style = Stroke(sw, join = StrokeJoin.Round))
     }
 }
 
 @Composable
-fun SlidersVectorIcon(color: Color, sizeDp: Int) {
-    val bg = LocalBpPalette.current.bg
+fun FilesFilledIcon(color: Color, sizeDp: Int = 19) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val w = size.width; val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.12f, h * 0.22f); lineTo(w * 0.40f, h * 0.22f); lineTo(w * 0.50f, h * 0.33f)
+            lineTo(w * 0.88f, h * 0.33f); lineTo(w * 0.88f, h * 0.83f); lineTo(w * 0.12f, h * 0.83f); close()
+        }
+        drawPath(path, color)
+    }
+}
+
+@Composable
+fun SlidersVectorIcon(color: Color, sizeDp: Int = 18) {
+    val bg = LocalBpPalette.current.glassBg
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.85.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val ys = listOf(h * 0.24f, h * 0.50f, h * 0.76f)
         val xs = listOf(w * 0.34f, w * 0.68f, w * 0.44f)
         for (i in 0..2) {
             drawLine(color, Offset(w * 0.12f, ys[i]), Offset(w * 0.88f, ys[i]), sw, StrokeCap.Round)
-            drawCircle(bg, 3.0.dp.toPx(), Offset(xs[i], ys[i]))
-            drawCircle(color, 3.0.dp.toPx(), Offset(xs[i], ys[i]), style = Stroke(sw))
+            drawCircle(bg, 2.9.dp.toPx(), Offset(xs[i], ys[i]))
+            drawCircle(color, 2.9.dp.toPx(), Offset(xs[i], ys[i]), style = Stroke(sw))
         }
     }
 }
 
 @Composable
-fun GlobeVectorIcon(color: Color, sizeDp: Int) {
+fun SlidersFilledIcon(color: Color, sizeDp: Int = 19) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 1.8.dp.toPx()
-        val r = size.minDimension * 0.42f
-        val c = Offset(size.width / 2f, size.height / 2f)
-        drawCircle(color, r, c, style = Stroke(sw))
-        drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), sw)
-        drawOval(
-            color = color,
-            topLeft = Offset(c.x - r * 0.45f, c.y - r),
-            size = Size(r * 0.90f, r * 2f),
-            style = Stroke(sw)
-        )
+        val sw = 2.0.dp.toPx()
+        val w = size.width; val h = size.height
+        val ys = listOf(h * 0.24f, h * 0.50f, h * 0.76f)
+        val xs = listOf(w * 0.34f, w * 0.68f, w * 0.44f)
+        for (i in 0..2) {
+            drawLine(color, Offset(w * 0.12f, ys[i]), Offset(w * 0.88f, ys[i]), sw, StrokeCap.Round)
+            drawCircle(color, 3.3.dp.toPx(), Offset(xs[i], ys[i]))
+        }
     }
 }
 
 @Composable
-fun QrScanVectorIcon(color: Color, sizeDp: Int) {
+fun GlobeVectorIcon(color: Color, sizeDp: Int = 16) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.8.dp.toPx()
+        val r = size.minDimension * 0.42f; val c = Offset(size.width / 2f, size.height / 2f)
+        drawCircle(color, r, c, style = Stroke(sw))
+        drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), sw)
+        drawOval(color, Offset(c.x - r * 0.45f, c.y - r), Size(r * 0.90f, r * 2f), style = Stroke(sw))
+    }
+}
+
+@Composable
+fun QrScanVectorIcon(color: Color, sizeDp: Int = 17) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
-        // Corner viewfinder brackets
+        val w = size.width; val h = size.height
         val p = Path().apply {
             moveTo(w * 0.12f, h * 0.32f); lineTo(w * 0.12f, h * 0.12f); lineTo(w * 0.32f, h * 0.12f)
             moveTo(w * 0.68f, h * 0.12f); lineTo(w * 0.88f, h * 0.12f); lineTo(w * 0.88f, h * 0.32f)
@@ -1054,36 +1251,143 @@ fun QrScanVectorIcon(color: Color, sizeDp: Int) {
 }
 
 @Composable
-fun ShieldVectorIcon(color: Color, sizeDp: Int) {
+fun ShieldVectorIcon(color: Color, sizeDp: Int = 17) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val p = Path().apply {
-            moveTo(w * 0.50f, h * 0.08f)
-            lineTo(w * 0.86f, h * 0.22f)
-            lineTo(w * 0.86f, h * 0.52f)
+            moveTo(w * 0.50f, h * 0.08f); lineTo(w * 0.86f, h * 0.22f); lineTo(w * 0.86f, h * 0.52f)
             cubicTo(w * 0.86f, h * 0.74f, w * 0.68f, h * 0.86f, w * 0.50f, h * 0.94f)
             cubicTo(w * 0.32f, h * 0.86f, w * 0.14f, h * 0.74f, w * 0.14f, h * 0.52f)
-            lineTo(w * 0.14f, h * 0.22f)
-            close()
+            lineTo(w * 0.14f, h * 0.22f); close()
         }
         drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
-        val ck = Path().apply {
-            moveTo(w * 0.34f, h * 0.52f)
-            lineTo(w * 0.46f, h * 0.64f)
-            lineTo(w * 0.68f, h * 0.40f)
-        }
+        val ck = Path().apply { moveTo(w * 0.34f, h * 0.52f); lineTo(w * 0.46f, h * 0.64f); lineTo(w * 0.68f, h * 0.40f) }
         drawPath(ck, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
 @Composable
-fun FloatingCardVectorIcon(color: Color, sizeDp: Int) {
+fun BoltVectorIcon(color: Color, sizeDp: Int = 17) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
+        val p = Path().apply {
+            moveTo(w * 0.56f, h * 0.08f); lineTo(w * 0.18f, h * 0.56f); lineTo(w * 0.50f, h * 0.56f)
+            lineTo(w * 0.44f, h * 0.92f); lineTo(w * 0.82f, h * 0.44f); lineTo(w * 0.50f, h * 0.44f); close()
+        }
+        drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun BellVectorIcon(color: Color, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
+        val p = Path().apply {
+            moveTo(w * 0.24f, h * 0.44f)
+            cubicTo(w * 0.24f, h * 0.22f, w * 0.76f, h * 0.22f, w * 0.76f, h * 0.44f)
+            lineTo(w * 0.78f, h * 0.66f); lineTo(w * 0.86f, h * 0.74f); lineTo(w * 0.14f, h * 0.74f)
+            lineTo(w * 0.22f, h * 0.66f); close()
+        }
+        drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
+        drawArc(color, 0f, 180f, false, Offset(w * 0.40f, h * 0.76f), Size(w * 0.20f, h * 0.16f), style = Stroke(sw, cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+fun LayersVectorIcon(color: Color, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
+        val top = Path().apply {
+            moveTo(w * 0.50f, h * 0.12f); lineTo(w * 0.88f, h * 0.34f)
+            lineTo(w * 0.50f, h * 0.56f); lineTo(w * 0.12f, h * 0.34f); close()
+        }
+        drawPath(top, color, style = Stroke(sw, join = StrokeJoin.Round))
+        val mid = Path().apply { moveTo(w * 0.12f, h * 0.56f); lineTo(w * 0.50f, h * 0.78f); lineTo(w * 0.88f, h * 0.56f) }
+        drawPath(mid, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun DocVectorIcon(color: Color, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
+        val p = Path().apply {
+            moveTo(w * 0.22f, h * 0.12f); lineTo(w * 0.58f, h * 0.12f); lineTo(w * 0.78f, h * 0.32f)
+            lineTo(w * 0.78f, h * 0.88f); lineTo(w * 0.22f, h * 0.88f); close()
+        }
+        drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.34f, h * 0.54f), Offset(w * 0.66f, h * 0.54f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.34f, h * 0.70f), Offset(w * 0.56f, h * 0.70f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun ImageVectorIcon(color: Color, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
+        drawRoundRect(color, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.64f), CornerRadius(w * 0.12f, w * 0.12f), style = Stroke(sw))
+        drawCircle(color, w * 0.07f, Offset(w * 0.36f, h * 0.40f))
+        val m = Path().apply { moveTo(w * 0.24f, h * 0.80f); lineTo(w * 0.56f, h * 0.48f); lineTo(w * 0.86f, h * 0.74f) }
+        drawPath(m, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun ApkVectorIcon(color: Color, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
+        val hex = Path().apply {
+            moveTo(w * 0.50f, h * 0.10f); lineTo(w * 0.86f, h * 0.30f); lineTo(w * 0.86f, h * 0.70f)
+            lineTo(w * 0.50f, h * 0.90f); lineTo(w * 0.14f, h * 0.70f); lineTo(w * 0.14f, h * 0.30f); close()
+        }
+        drawPath(hex, color, style = Stroke(sw, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.14f, h * 0.30f), Offset(w * 0.50f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.86f, h * 0.30f), Offset(w * 0.50f, h * 0.50f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.50f, h * 0.50f), Offset(w * 0.50f, h * 0.90f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun TrashVectorIcon(color: Color, sizeDp: Int = 16) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
+        drawLine(color, Offset(w * 0.16f, h * 0.26f), Offset(w * 0.84f, h * 0.26f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.36f, h * 0.14f), Offset(w * 0.64f, h * 0.14f), sw, StrokeCap.Round)
+        val body = Path().apply {
+            moveTo(w * 0.24f, h * 0.26f); lineTo(w * 0.29f, h * 0.86f); lineTo(w * 0.71f, h * 0.86f); lineTo(w * 0.76f, h * 0.26f)
+        }
+        drawPath(body, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun TorchVectorIcon(color: Color, sizeDp: Int = 17) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
+        val p = Path().apply {
+            moveTo(w * 0.26f, h * 0.12f); lineTo(w * 0.74f, h * 0.12f); lineTo(w * 0.74f, h * 0.28f)
+            lineTo(w * 0.62f, h * 0.42f); lineTo(w * 0.62f, h * 0.88f); lineTo(w * 0.38f, h * 0.88f)
+            lineTo(w * 0.38f, h * 0.42f); lineTo(w * 0.26f, h * 0.28f); close()
+        }
+        drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.26f, h * 0.26f), Offset(w * 0.74f, h * 0.26f), sw)
+    }
+}
+
+@Composable
+fun FloatingCardVectorIcon(color: Color, sizeDp: Int = 18) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.9.dp.toPx()
+        val w = size.width; val h = size.height
         drawRoundRect(color, Offset(w * 0.10f, h * 0.16f), Size(w * 0.80f, h * 0.62f), CornerRadius(w * 0.14f, w * 0.14f), style = Stroke(sw))
         drawRoundRect(color, Offset(w * 0.22f, h * 0.32f), Size(w * 0.22f, h * 0.26f), CornerRadius(w * 0.05f, w * 0.05f), style = Stroke(sw * 0.85f))
         drawLine(color, Offset(w * 0.54f, h * 0.40f), Offset(w * 0.78f, h * 0.40f), sw, StrokeCap.Round)
@@ -1093,19 +1397,13 @@ fun FloatingCardVectorIcon(color: Color, sizeDp: Int) {
 }
 
 @Composable
-fun FolderSaveVectorIcon(color: Color, sizeDp: Int) {
+fun FolderSaveVectorIcon(color: Color, sizeDp: Int = 18) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val p = Path().apply {
-            moveTo(w * 0.12f, h * 0.22f)
-            lineTo(w * 0.40f, h * 0.22f)
-            lineTo(w * 0.48f, h * 0.32f)
-            lineTo(w * 0.88f, h * 0.32f)
-            lineTo(w * 0.88f, h * 0.82f)
-            lineTo(w * 0.12f, h * 0.82f)
-            close()
+            moveTo(w * 0.12f, h * 0.22f); lineTo(w * 0.40f, h * 0.22f); lineTo(w * 0.48f, h * 0.32f)
+            lineTo(w * 0.88f, h * 0.32f); lineTo(w * 0.88f, h * 0.82f); lineTo(w * 0.12f, h * 0.82f); close()
         }
         drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
         val arr = Path().apply {
@@ -1117,20 +1415,14 @@ fun FolderSaveVectorIcon(color: Color, sizeDp: Int) {
 }
 
 @Composable
-fun FolderPickVectorIcon(color: Color, sizeDp: Int) {
+fun FolderPickVectorIcon(color: Color, sizeDp: Int = 18) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val p = Path().apply {
-            moveTo(w * 0.12f, h * 0.24f)
-            lineTo(w * 0.40f, h * 0.24f)
-            lineTo(w * 0.48f, h * 0.34f)
-            lineTo(w * 0.86f, h * 0.34f)
-            lineTo(w * 0.86f, h * 0.48f)
-            moveTo(w * 0.12f, h * 0.24f)
-            lineTo(w * 0.12f, h * 0.82f)
-            lineTo(w * 0.54f, h * 0.82f)
+            moveTo(w * 0.12f, h * 0.24f); lineTo(w * 0.40f, h * 0.24f); lineTo(w * 0.48f, h * 0.34f)
+            lineTo(w * 0.86f, h * 0.34f); lineTo(w * 0.86f, h * 0.48f)
+            moveTo(w * 0.12f, h * 0.24f); lineTo(w * 0.12f, h * 0.82f); lineTo(w * 0.54f, h * 0.82f)
         }
         drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
         drawCircle(color, w * 0.14f, Offset(w * 0.70f, h * 0.66f), style = Stroke(sw))
@@ -1139,35 +1431,27 @@ fun FolderPickVectorIcon(color: Color, sizeDp: Int) {
 }
 
 @Composable
-fun CopyVectorIcon(color: Color, sizeDp: Int) {
+fun CopyVectorIcon(color: Color, sizeDp: Int = 17) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.85.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         drawRoundRect(color, Offset(w * 0.32f, h * 0.30f), Size(w * 0.54f, h * 0.58f), CornerRadius(w * 0.12f, w * 0.12f), style = Stroke(sw))
         val back = Path().apply {
-            moveTo(w * 0.66f, h * 0.22f)
-            lineTo(w * 0.66f, h * 0.16f)
-            lineTo(w * 0.18f, h * 0.16f)
-            lineTo(w * 0.18f, h * 0.68f)
-            lineTo(w * 0.24f, h * 0.68f)
+            moveTo(w * 0.66f, h * 0.22f); lineTo(w * 0.66f, h * 0.16f); lineTo(w * 0.18f, h * 0.16f)
+            lineTo(w * 0.18f, h * 0.68f); lineTo(w * 0.24f, h * 0.68f)
         }
         drawPath(back, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
 @Composable
-fun OpenExternalVectorIcon(color: Color, sizeDp: Int) {
+fun OpenExternalVectorIcon(color: Color, sizeDp: Int = 17) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val box = Path().apply {
-            moveTo(w * 0.48f, h * 0.18f)
-            lineTo(w * 0.18f, h * 0.18f)
-            lineTo(w * 0.18f, h * 0.82f)
-            lineTo(w * 0.82f, h * 0.82f)
-            lineTo(w * 0.82f, h * 0.52f)
+            moveTo(w * 0.48f, h * 0.18f); lineTo(w * 0.18f, h * 0.18f); lineTo(w * 0.18f, h * 0.82f)
+            lineTo(w * 0.82f, h * 0.82f); lineTo(w * 0.82f, h * 0.52f)
         }
         drawPath(box, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
         val arr = Path().apply {
@@ -1179,11 +1463,10 @@ fun OpenExternalVectorIcon(color: Color, sizeDp: Int) {
 }
 
 @Composable
-fun SendUpVectorIcon(color: Color, sizeDp: Int) {
+fun SendUpVectorIcon(color: Color, sizeDp: Int = 17) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 1.95.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val sw = 2.0.dp.toPx()
+        val w = size.width; val h = size.height
         val arr = Path().apply {
             moveTo(w * 0.50f, h * 0.72f); lineTo(w * 0.50f, h * 0.16f)
             moveTo(w * 0.26f, h * 0.38f); lineTo(w * 0.50f, h * 0.16f); lineTo(w * 0.74f, h * 0.38f)
@@ -1194,45 +1477,55 @@ fun SendUpVectorIcon(color: Color, sizeDp: Int) {
 }
 
 @Composable
-fun CloseVectorIcon(color: Color, sizeDp: Int) {
+fun CloseVectorIcon(color: Color, sizeDp: Int = 14) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 2.0.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val sw = 2.1.dp.toPx()
+        val w = size.width; val h = size.height
         drawLine(color, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), sw, StrokeCap.Round)
         drawLine(color, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), sw, StrokeCap.Round)
     }
 }
 
 @Composable
-fun StarVectorIcon(color: Color, sizeDp: Int) {
+fun ChevronRightIcon(color: Color, sizeDp: Int = 15) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
-        val sw = 1.8.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val sw = 2.0.dp.toPx()
+        val w = size.width; val h = size.height
+        val p = Path().apply { moveTo(w * 0.36f, h * 0.20f); lineTo(w * 0.68f, h * 0.50f); lineTo(w * 0.36f, h * 0.80f) }
+        drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun CheckVectorIcon(color: Color, sizeDp: Int = 15) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 2.2.dp.toPx()
+        val w = size.width; val h = size.height
+        val p = Path().apply { moveTo(w * 0.18f, h * 0.52f); lineTo(w * 0.42f, h * 0.76f); lineTo(w * 0.84f, h * 0.26f) }
+        drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun StarVectorIcon(color: Color, sizeDp: Int = 16) {
+    Canvas(modifier = Modifier.size(sizeDp.dp)) {
+        val sw = 1.85.dp.toPx()
+        val w = size.width; val h = size.height
         val p = Path().apply {
-            moveTo(w * 0.50f, h * 0.10f)
-            lineTo(w * 0.62f, h * 0.36f)
-            lineTo(w * 0.90f, h * 0.40f)
-            lineTo(w * 0.70f, h * 0.60f)
-            lineTo(w * 0.75f, h * 0.88f)
-            lineTo(w * 0.50f, h * 0.74f)
-            lineTo(w * 0.25f, h * 0.88f)
-            lineTo(w * 0.30f, h * 0.60f)
-            lineTo(w * 0.10f, h * 0.40f)
-            lineTo(w * 0.38f, h * 0.36f)
-            close()
+            moveTo(w * 0.50f, h * 0.10f); lineTo(w * 0.62f, h * 0.36f); lineTo(w * 0.90f, h * 0.40f)
+            lineTo(w * 0.70f, h * 0.60f); lineTo(w * 0.75f, h * 0.88f); lineTo(w * 0.50f, h * 0.74f)
+            lineTo(w * 0.25f, h * 0.88f); lineTo(w * 0.30f, h * 0.60f); lineTo(w * 0.10f, h * 0.40f)
+            lineTo(w * 0.38f, h * 0.36f); close()
         }
         drawPath(p, color, style = Stroke(sw, join = StrokeJoin.Round))
     }
 }
 
 @Composable
-fun CodeRepoVectorIcon(color: Color, sizeDp: Int) {
+fun CodeRepoVectorIcon(color: Color, sizeDp: Int = 16) {
     Canvas(modifier = Modifier.size(sizeDp.dp)) {
         val sw = 1.9.dp.toPx()
-        val w = size.width
-        val h = size.height
+        val w = size.width; val h = size.height
         val p = Path().apply {
             moveTo(w * 0.34f, h * 0.28f); lineTo(w * 0.12f, h * 0.50f); lineTo(w * 0.34f, h * 0.72f)
             moveTo(w * 0.66f, h * 0.28f); lineTo(w * 0.88f, h * 0.50f); lineTo(w * 0.66f, h * 0.72f)

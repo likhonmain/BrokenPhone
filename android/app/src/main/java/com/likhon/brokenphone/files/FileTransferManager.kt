@@ -1,5 +1,6 @@
 package com.likhon.brokenphone.files
 
+import android.app.Activity
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -15,6 +16,7 @@ import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
@@ -26,6 +28,7 @@ import com.likhon.brokenphone.protocol.BmicPacket
 import com.likhon.brokenphone.protocol.ProtocolConstants
 import com.likhon.brokenphone.root.RootHelper
 import com.likhon.brokenphone.service.IncomingFileActionReceiver
+import com.likhon.brokenphone.service.IncomingFileOverlay
 import com.likhon.brokenphone.transport.TransportKind
 import com.likhon.brokenphone.transport.TransportManager
 import com.likhon.brokenphone.ui.IncomingFileActivity
@@ -109,10 +112,50 @@ class FileTransferManager(
     private val _activeTransfers = MutableStateFlow<List<ActiveTransferInfo>>(emptyList())
     val activeTransfers: StateFlow<List<ActiveTransferInfo>> = _activeTransfers
 
+    private val incomingOverlay = IncomingFileOverlay(
+        context = context,
+        prefs = prefs,
+        onSaveRelative = { item, relFolder ->
+            sendExecutor.execute {
+                val (_, msg) = saveToRelativeFolder(item.transferId, relFolder)
+                ToastHelper.showNow(context, msg)
+            }
+        },
+        onChooseAnyFolder = { item ->
+            launchIncomingActivity(item.transferId, autoPickFolder = true)
+        },
+        onShareDirectly = { item ->
+            if (!shareDirectly(context, item.transferId)) {
+                ToastHelper.showNow(context, "Could not open Share sheet")
+            }
+        },
+        onOpenTemp = { item ->
+            if (!openTemp(context, item.transferId)) {
+                ToastHelper.showNow(context, "No app available to open ${item.fileName}")
+            }
+        },
+        onInstallApk = { item ->
+            ToastHelper.showNow(context, "Installing ${item.fileName}...")
+            installApkAndDelete(context, item.transferId) { _, msg ->
+                ToastHelper.showNow(context, msg, longDuration = true)
+            }
+        },
+        onDiscard = { item ->
+            sendExecutor.execute {
+                discard(item.transferId)
+                ToastHelper.showNow(context, "Discarded cleanly")
+            }
+        }
+    )
+
     init {
         ensureNotificationChannel()
         loadPendingManifest()
         cleanupExpiredInbox()
+    }
+
+    fun dismissOverlay() {
+        incomingOverlay.dismiss()
     }
 
     fun sendUrisToPc(
@@ -455,14 +498,27 @@ class FileTransferManager(
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = item.mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newRawUri(item.fileName, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val chooser = Intent.createChooser(shareIntent, "Share ${item.fileName}").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            callerContext.startActivity(chooser)
-            cancelNotification(transferId)
-            true
+            val launched = if (callerContext is Activity) {
+                callerContext.startActivity(chooser)
+                true
+            } else {
+                IncomingFileOverlay.launchActivityFromService(
+                    callerContext,
+                    chooser,
+                    requestCode = 49100 + (transferId.hashCode() and 0x3FF)
+                )
+            }
+            if (launched) {
+                cancelNotification(transferId)
+                incomingOverlay.dismissIfShowing(transferId)
+            }
+            launched
         } catch (_: Throwable) {
             false
         }
@@ -479,9 +535,21 @@ class FileTransferManager(
                 setDataAndType(uri, item.mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            callerContext.startActivity(viewIntent)
-            cancelNotification(transferId)
-            true
+            val launched = if (callerContext is Activity) {
+                callerContext.startActivity(viewIntent)
+                true
+            } else {
+                IncomingFileOverlay.launchActivityFromService(
+                    callerContext,
+                    viewIntent,
+                    requestCode = 49500 + (transferId.hashCode() and 0x3FF)
+                )
+            }
+            if (launched) {
+                cancelNotification(transferId)
+                incomingOverlay.dismissIfShowing(transferId)
+            }
+            launched
         } catch (_: Throwable) {
             false
         }
@@ -519,6 +587,7 @@ class FileTransferManager(
     fun discard(transferId: String) {
         removePendingAndDeleteStaged(transferId)
         cancelNotification(transferId)
+        incomingOverlay.dismissIfShowing(transferId)
     }
 
     fun cleanupExpiredInbox() {
@@ -547,15 +616,30 @@ class FileTransferManager(
         val unlocked = (pm?.isInteractive == true) && (km?.isKeyguardLocked != true)
 
         if (unlocked && prefs.autoShowIncomingSaveSheet) {
-            try {
-                val i = Intent(context, IncomingFileActivity::class.java).apply {
-                    putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                }
-                context.startActivity(i)
-            } catch (t: Throwable) {
-                Log.d("BrokenPhone", "Popup deferred to notification: ${t.message}")
+            if (Settings.canDrawOverlays(context)) {
+                // Draw directly via TYPE_APPLICATION_OVERLAY so it ALWAYS appears over ANY app
+                // on Android 10-16 / OxygenOS 16 without hitting Background Activity Launch blocks!
+                incomingOverlay.enqueueOrShow(item)
+            } else {
+                // Fallback when Display over other apps is not granted
+                launchIncomingActivity(item.transferId, autoPickFolder = false)
             }
+        }
+    }
+
+    private fun launchIncomingActivity(transferId: String, autoPickFolder: Boolean) {
+        val i = Intent(context, IncomingFileActivity::class.java).apply {
+            putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, transferId)
+            putExtra(IncomingFileActivity.EXTRA_AUTO_PICK_FOLDER, autoPickFolder)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val ok = IncomingFileOverlay.launchActivityFromService(
+            context,
+            i,
+            requestCode = 48950 + (transferId.hashCode() and 0x3FF)
+        )
+        if (!ok) {
+            Log.d("BrokenPhone", "Popup deferred to notification for transfer=$transferId")
         }
     }
 
@@ -645,6 +729,7 @@ class FileTransferManager(
     private fun removePendingAndDeleteStaged(transferId: String) {
         val item = getPendingById(transferId)
         removePendingItem(transferId)
+        incomingOverlay.dismissIfShowing(transferId)
         if (item != null) {
             runCatching { File(item.stagedPath).parentFile?.deleteRecursively() }
         }

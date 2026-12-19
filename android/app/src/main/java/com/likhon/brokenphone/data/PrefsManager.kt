@@ -47,11 +47,11 @@ class PrefsManager(context: Context) {
 
     // Two-way synced Appearance settings (Phone <-> PC)
     var themeId: String
-        get() = prefs.getString("theme_id", "obsidian_lime") ?: "obsidian_lime"
+        get() = prefs.getString("theme_id", "system") ?: "system"
         set(v) = prefs.edit().putString("theme_id", v.trim()).apply()
 
     var fontId: String
-        get() = prefs.getString("font_id", "jakarta") ?: "jakarta"
+        get() = prefs.getString("font_id", "clean_sans") ?: "clean_sans"
         set(v) = prefs.edit().putString("font_id", v.trim()).apply()
 
     var accentHex: String

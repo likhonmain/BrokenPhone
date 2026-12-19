@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using BrokenPhone.Core.Protocol;
 using BrokenPhone.Core.Transports;
@@ -22,12 +23,15 @@ public partial class LiveHudWindow : Window
     private DateTime _quickBannerUntilUtc = DateTime.MinValue;
     private MicIndicatorState _lastState = MicIndicatorState.Standby;
 
-    private static readonly WpfBrush LimeBrush = new SolidColorBrush(WpfColor.FromRgb(163, 255, 60));    // Neon Bio-Lime (#A3FF3C)
-    private static readonly WpfBrush TealBrush = new SolidColorBrush(WpfColor.FromRgb(45, 212, 191));    // Bio-Teal (#2DD4BF)
-    private static readonly WpfBrush AmberBrush = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
-    private static readonly WpfBrush CrimsonBrush = new SolidColorBrush(WpfColor.FromRgb(239, 68, 68));
-    private static readonly WpfBrush MutedBrush = new SolidColorBrush(WpfColor.FromRgb(106, 132, 127));
-    private static readonly WpfBrush DimBarBrush = new SolidColorBrush(WpfColor.FromArgb(40, 232, 255, 246));
+    // Apple Studio Semantic Colors (Zero Neon-Lime!)
+    private static readonly WpfBrush LiveRedBrush = Freeze(new SolidColorBrush(WpfColor.FromRgb(255, 69, 58)));   // #FF453A Signal Red
+    private static readonly WpfBrush CoralBrush = Freeze(new SolidColorBrush(WpfColor.FromRgb(255, 107, 66)));    // #FF6B42 Studio Coral
+    private static readonly WpfBrush TealBrush = Freeze(new SolidColorBrush(WpfColor.FromRgb(50, 173, 230)));     // #32ADE6 Calm Teal
+    private static readonly WpfBrush AmberBrush = Freeze(new SolidColorBrush(WpfColor.FromRgb(255, 159, 10)));    // #FF9F0A Muted Amber
+    private static readonly WpfBrush MutedBrush = Freeze(new SolidColorBrush(WpfColor.FromRgb(142, 142, 147)));   // #8E8E93 Neutral
+    private static readonly WpfBrush DimBarBrush = Freeze(new SolidColorBrush(WpfColor.FromArgb(60, 142, 142, 147)));
+
+    private static WpfBrush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
 
     public LiveHudWindow(TransportOrchestrator orchestrator)
     {
@@ -60,8 +64,15 @@ public partial class LiveHudWindow : Window
 
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) _animTimer.Start();
-            else _animTimer.Stop();
+            if (IsVisible)
+            {
+                _animTimer.Start();
+                AnimateReveal();
+            }
+            else
+            {
+                _animTimer.Stop();
+            }
         };
 
         Loaded += (_, _) =>
@@ -90,10 +101,17 @@ public partial class LiveHudWindow : Window
         };
     }
 
-    /// <summary>
-    /// Temporarily shows the frosted glass HUD pill as a crisp 1.8s confirmation banner
-    /// whenever the user toggles Ctrl+Alt+P (Power) or Ctrl+Alt+M (Mute).
-    /// </summary>
+    private void AnimateReveal()
+    {
+        try
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            PillBorder.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+            HudSlide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-10.0, 0.0, TimeSpan.FromMilliseconds(240)) { EasingFunction = ease });
+        }
+        catch { }
+    }
+
     public void ShowQuickBanner(string title, string subtitle, MicIndicatorState state, int durationMs = 1800)
     {
         _quickBannerUntilUtc = DateTime.UtcNow.AddMilliseconds(durationMs);
@@ -131,8 +149,8 @@ public partial class LiveHudWindow : Window
         {
             case MicIndicatorState.Live:
                 TitleText.Text = string.IsNullOrWhiteSpace(snap.ActivePhoneName)
-                    ? "BrokenPhone LIVE"
-                    : $"LIVE · {snap.ActivePhoneName}";
+                    ? "BrokenPhone · Live"
+                    : $"Live · {snap.ActivePhoneName}";
                 string t = ProtocolConstants.TransportShortName(snap.ActiveTransport);
                 string app = string.IsNullOrWhiteSpace(snap.ActiveWindowsApp) ? "Always On" : snap.ActiveWindowsApp;
                 SubText.Text = $"{t} · {snap.RttMs:F0}ms · {app}";
@@ -144,7 +162,7 @@ public partial class LiveHudWindow : Window
                 break;
 
             case MicIndicatorState.Muted:
-                TitleText.Text = "BrokenPhone MUTED";
+                TitleText.Text = "Microphone Muted";
                 SubText.Text = "Press Ctrl+Alt+M to unmute";
                 break;
 
@@ -174,28 +192,20 @@ public partial class LiveHudWindow : Window
     {
         WpfBrush dot = state switch
         {
-            MicIndicatorState.Live => LimeBrush,
+            MicIndicatorState.Live => LiveRedBrush,
             MicIndicatorState.Standby => TealBrush,
             MicIndicatorState.PausedYielded or MicIndicatorState.Muted => AmberBrush,
-            MicIndicatorState.Error => CrimsonBrush,
+            MicIndicatorState.Error => LiveRedBrush,
             _ => MutedBrush
         };
         StatusDot.Fill = dot;
         PulseRing.Fill = dot;
-        PulseRing.Opacity = state == MicIndicatorState.Live ? 0.35 : 0.0;
+        PulseRing.Opacity = state == MicIndicatorState.Live ? 0.34 : 0.0;
 
-        PillBorder.BorderBrush = state switch
-        {
-            MicIndicatorState.Live => new SolidColorBrush(WpfColor.FromArgb(130, 163, 255, 60)),
-            MicIndicatorState.Standby => new SolidColorBrush(WpfColor.FromArgb(120, 45, 212, 191)),
-            MicIndicatorState.PausedYielded or MicIndicatorState.Muted => new SolidColorBrush(WpfColor.FromArgb(140, 245, 158, 11)),
-            MicIndicatorState.Error => new SolidColorBrush(WpfColor.FromArgb(180, 239, 68, 68)),
-            _ => new SolidColorBrush(WpfColor.FromArgb(65, 232, 255, 246))
-        };
-
-        MuteBtn.Background = state == MicIndicatorState.Muted
-            ? new SolidColorBrush(WpfColor.FromArgb(65, 245, 158, 11))
-            : new SolidColorBrush(WpfColor.FromArgb(26, 232, 255, 246));
+        MuteBtn.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty,
+            state == MicIndicatorState.Muted ? "BrushAmberSoft" : "BrushGlassInnerTile");
+        MuteBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty,
+            state == MicIndicatorState.Muted ? "BrushAmberText" : "BrushTextPrimary");
     }
 
     private void StepBars()
@@ -209,7 +219,7 @@ public partial class LiveHudWindow : Window
             _barDisplay[i] = cur;
 
             _bars[i].Height = Math.Max(3, cur * 20.0);
-            _bars[i].Fill = !isLive ? DimBarBrush : (cur > 0.55 ? LimeBrush : TealBrush);
+            _bars[i].Fill = !isLive ? DimBarBrush : (cur > 0.50 ? LiveRedBrush : CoralBrush);
         }
     }
 

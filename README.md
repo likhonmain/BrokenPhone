@@ -39,8 +39,11 @@ Built on top of `BrokenMic`'s 4-tier zero-conflict connectivity engine (**USB AD
 ## Downloads
 
 Get the latest pre-built binaries from [GitHub Releases](https://github.com/likhonmain/BrokenPhone/releases):
-- **`BrokenPhone-Windows-x64-Setup.exe`** — Standard Windows 11/10 x64 installer (no .NET runtime required; sets up Start Menu, Desktop shortcut, Tray auto-start, `SendTo` + Explorer menu, and Clean Uninstaller).
+- **`BrokenPhone-Windows-x64-Setup.exe`** — **Recommended** standard Windows 11/10 x64 installer (self-contained, no .NET runtime required; native Setup Wizard supporting All-Users `Program Files` or Per-User install, Start Menu + Desktop + `SendTo` shortcuts with taskbar pinning support, Explorer context menu, silent tray auto-start, and clean uninstaller).
+- **`BrokenPhone-Windows-x64.msi`** — Standard Windows Installer `.msi` package (self-contained, per-machine `Program Files` install with Repair/Modify/Uninstall support and `msiexec` deployment).
+- **`BrokenPhone-Windows-x64-Portable.zip`** — True self-contained portable Windows edition (no install, no .NET runtime, and no signing required; keeps config and staging locally in `./Data`).
 - **`BrokenPhone-Android-v2.0.0.apk`** — Android 10–16 app + embedded LSPosed module + offline QR scanner in a single APK.
+- **`SHA256SUMS.txt`** — SHA-256 verification checksums.
 
 ## Building from Source
 

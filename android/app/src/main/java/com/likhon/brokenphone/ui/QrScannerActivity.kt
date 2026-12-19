@@ -11,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -20,7 +21,6 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,12 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -54,7 +56,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Built-in offline CameraX + ZXing QR Code Scanner for instant PC Pairing.
- * Scans the QR code shown in BrokenPhone for Windows (Core tab) with zero Google Play Services dependency.
+ * Uses Clear Liquid Glass HUD controls over the live camera feed with Flashlight toggle.
  */
 class QrScannerActivity : ComponentActivity() {
     companion object {
@@ -64,6 +66,8 @@ class QrScannerActivity : ComponentActivity() {
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val handled = AtomicBoolean(false)
     private var hasCameraPerm by mutableStateOf(false)
+    private var boundCamera by mutableStateOf<Camera?>(null)
+    private var torchEnabled by mutableStateOf(false)
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCameraPerm = granted
@@ -88,7 +92,9 @@ class QrScannerActivity : ComponentActivity() {
 
         setContent {
             BrokenPhoneTheme(prefs.themeId, prefs.fontId, prefs.accentHex) {
-                val p = LocalBpPalette.current
+                val clearGlassBg = Color(0x8F18181C)
+                val clearGlassBorder = Color(0x38FFFFFF)
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -96,6 +102,7 @@ class QrScannerActivity : ComponentActivity() {
                 ) {
                     if (hasCameraPerm) {
                         CameraQrPreview(
+                            onCameraBound = { boundCamera = it },
                             onDecoded = { raw ->
                                 if (isValidPairingPayload(raw) && handled.compareAndSet(false, true)) {
                                     runOnUiThread {
@@ -107,31 +114,37 @@ class QrScannerActivity : ComponentActivity() {
                         )
                     }
 
-                    // Viewfinder overlay + corner brackets
+                    // Crisp White Rounded Corner Viewfinder Reticle (Apple Camera style, zero neon laser line)
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Canvas(modifier = Modifier.size(250.dp)) {
+                        Canvas(modifier = Modifier.size(236.dp)) {
                             val sw = 4.dp.toPx()
-                            val corner = 34.dp.toPx()
+                            val r = 20.dp.toPx()
+                            val arm = 36.dp.toPx()
                             val w = size.width
                             val h = size.height
                             val path = Path().apply {
-                                moveTo(0f, corner); lineTo(0f, 0f); lineTo(corner, 0f)
-                                moveTo(w - corner, 0f); lineTo(w, 0f); lineTo(w, corner)
-                                moveTo(w, h - corner); lineTo(w, h); lineTo(w - corner, h)
-                                moveTo(corner, h); lineTo(0f, h); lineTo(0f, h - corner)
+                                // Top-left
+                                moveTo(0f, arm); lineTo(0f, r)
+                                arcTo(Rect(0f, 0f, r * 2f, r * 2f), 180f, 90f, false)
+                                lineTo(arm, 0f)
+                                // Top-right
+                                moveTo(w - arm, 0f); lineTo(w - r, 0f)
+                                arcTo(Rect(w - r * 2f, 0f, w, r * 2f), 270f, 90f, false)
+                                lineTo(w, arm)
+                                // Bottom-right
+                                moveTo(w, h - arm); lineTo(w, h - r)
+                                arcTo(Rect(w - r * 2f, h - r * 2f, w, h), 0f, 90f, false)
+                                lineTo(w - arm, h)
+                                // Bottom-left
+                                moveTo(arm, h); lineTo(r, h)
+                                arcTo(Rect(0f, h - r * 2f, r * 2f, h), 90f, 90f, false)
+                                lineTo(0f, h - arm)
                             }
-                            drawPath(path, p.accent, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                            drawLine(
-                                color = p.secondary.copy(alpha = 0.55f),
-                                start = Offset(18.dp.toPx(), h / 2f),
-                                end = Offset(w - 18.dp.toPx(), h / 2f),
-                                strokeWidth = 1.6.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
+                            drawPath(path, Color.White, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
                         }
                     }
 
-                    // Top bar
+                    // Top Floating Clear Liquid Glass HUD Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -143,50 +156,84 @@ class QrScannerActivity : ComponentActivity() {
                     ) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xB8060D12))
-                                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(16.dp))
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                                .clip(CircleShape)
+                                .background(clearGlassBg)
+                                .border(1.dp, clearGlassBorder, CircleShape)
+                                .padding(horizontal = 15.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            QrScanVectorIcon(p.accent, 16)
+                            QrScanVectorIcon(Color(0xFF4DA3FF), 16)
                             Text(
-                                text = "Scan BrokenPhone PC QR",
+                                text = "Pair with PC",
                                 color = Color.White,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xB8060D12))
-                                .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                                .clickable { finish() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CloseVectorIcon(Color.White, 16)
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            // Flashlight / Torch Clear Glass Circle Button (44dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(if (torchEnabled) Color(0xCCFFFFFF) else clearGlassBg)
+                                    .border(1.dp, clearGlassBorder, CircleShape)
+                                    .applePressClickable(pressedScale = 0.92f) {
+                                        val next = !torchEnabled
+                                        try {
+                                            boundCamera?.cameraControl?.enableTorch(next)
+                                            torchEnabled = next
+                                        } catch (_: Throwable) {}
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                TorchVectorIcon(if (torchEnabled) Color.Black else Color.White, 17)
+                            }
+
+                            // Close Clear Glass Circle Button (44dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(clearGlassBg)
+                                    .border(1.dp, clearGlassBorder, CircleShape)
+                                    .applePressClickable(pressedScale = 0.92f) { finish() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CloseVectorIcon(Color.White, 15)
+                            }
                         }
                     }
 
-                    // Bottom instruction glass card
-                    Box(
+                    // Bottom Frosted Liquid Glass Instruction Card
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
                             .navigationBarsPadding()
                             .padding(horizontal = 20.dp, vertical = 28.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xCC060D12))
-                            .border(1.dp, p.accentBorder, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(clearGlassBg)
+                            .border(1.dp, clearGlassBorder, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 18.dp, vertical = 15.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Point at the QR code on BrokenPhone for Windows (Core tab) to import LAN, Tailscale & Bluetooth instantly.",
-                            color = Color(0xFFEAF7F2),
-                            fontSize = 12.5.sp
+                            text = "Scan BrokenPhone PC QR Code",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Open the Core tab on Windows to import LAN, Tailscale, and Bluetooth automatically.",
+                            color = Color(0xCCEBEBF5),
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 18.sp
                         )
                     }
                 }
@@ -196,7 +243,10 @@ class QrScannerActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     @Composable
-    private fun CameraQrPreview(onDecoded: (String) -> Unit) {
+    private fun CameraQrPreview(
+        onCameraBound: (Camera) -> Unit,
+        onDecoded: (String) -> Unit
+    ) {
         val reader = remember {
             MultiFormatReader().apply {
                 setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
@@ -221,7 +271,8 @@ class QrScannerActivity : ComponentActivity() {
                             decodeProxy(proxy, reader, onDecoded)
                         }
                         provider.unbindAll()
-                        provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        val cam = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        onCameraBound(cam)
                     } catch (_: Throwable) {}
                 }, ContextCompat.getMainExecutor(ctx))
                 pv

@@ -1,6 +1,7 @@
 package com.likhon.brokenphone.service
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -16,10 +17,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.res.ResourcesCompat
 import com.likhon.brokenphone.R
+import kotlin.math.roundToInt
 
 /**
- * Compact draggable Liquid Glass floating indicator pill shown ONLY while the PC is actively
- * capturing audio from the phone microphone (toggleable in settings). Tap to mute/unmute quickly.
+ * Sleek Apple-HIG draggable frosted capsule overlay shown while the PC is actively
+ * capturing audio from the phone microphone (toggleable in Mic settings).
+ * - Never blurs the background screen (keeps the user's underlying apps crisp and untouched).
+ * - Steady single green indicator while live (switches to amber only when muted — zero color flickering).
+ * - Always-visible 3-bar acoustic wave whose height smoothly tracks voice intensity with zero layout jumping.
+ * - Tap to mute/unmute instantly; drag anywhere on screen.
  */
 class LiveOverlayPill(
     private val context: Context,
@@ -30,8 +36,10 @@ class LiveOverlayPill(
     private var rootView: LinearLayout? = null
     private var dotView: View? = null
     private var labelView: TextView? = null
+    private val eqBars = arrayOfNulls<View>(3)
     private var params: WindowManager.LayoutParams? = null
     private var shown = false
+    private var smoothedLevel = 0f
 
     fun update(visible: Boolean, text: String, muted: Boolean, rmsLevel: Float) {
         handler.post {
@@ -40,20 +48,64 @@ class LiveOverlayPill(
                 return@post
             }
             if (!shown) showInternal()
-            labelView?.text = text
-            val dotColor = when {
-                muted -> Color.parseColor("#FBBF24")
-                rmsLevel > 0.03f -> Color.parseColor("#A3FF3C") // Neon Bio-Lime active voice
-                else -> Color.parseColor("#2DD4BF")             // Bio-Teal quiet carrier
-            }
-            val borderColor = when {
-                muted -> Color.parseColor("#88FBBF24")
-                rmsLevel > 0.03f -> Color.parseColor("#88A3FF3C")
-                else -> Color.parseColor("#772DD4BF")
-            }
-            (dotView?.background as? GradientDrawable)?.setColor(dotColor)
+            val darkMode = isSystemDark()
             val dp = context.resources.displayMetrics.density
-            (rootView?.background as? GradientDrawable)?.setStroke((1.2f * dp).toInt(), borderColor)
+
+            labelView?.text = when {
+                muted -> "Muted"
+                text.contains("LIVE", ignoreCase = true) -> "PC Mic · Live"
+                else -> text
+            }
+
+            // Single steady green while mic is active; amber only when explicitly muted
+            val steadyColor = when {
+                muted -> if (darkMode) Color.parseColor("#FFB340") else Color.parseColor("#D97706")
+                else -> if (darkMode) Color.parseColor("#30D158") else Color.parseColor("#22A847")
+            }
+
+            val textColor = when {
+                muted -> steadyColor
+                darkMode -> Color.parseColor("#FFFFFF")
+                else -> Color.parseColor("#0A0F1A")
+            }
+
+            val pillColors = if (darkMode) {
+                intArrayOf(Color.parseColor("#CC262933"), Color.parseColor("#D6171922"))
+            } else {
+                intArrayOf(Color.parseColor("#D6F9FCFF"), Color.parseColor("#C8ECF3FC"))
+            }
+            val pillStroke = if (darkMode) Color.parseColor("#44FFFFFF") else Color.parseColor("#E8FFFFFF")
+
+            labelView?.setTextColor(textColor)
+            (dotView?.background as? GradientDrawable)?.setColor(steadyColor)
+            (rootView?.background as? GradientDrawable)?.apply {
+                colors = pillColors
+                setStroke((1.1f * dp).roundToInt().coerceAtLeast(1), pillStroke)
+            }
+
+            // Smooth voice-intensity tracking (attack fast, release smooth) — bars STAY VISIBLE at all times!
+            val targetLevel = if (muted) 0f else (rmsLevel * 6.0f).coerceIn(0f, 1f)
+            val alpha = if (targetLevel > smoothedLevel) 0.45f else 0.22f
+            smoothedLevel += (targetLevel - smoothedLevel) * alpha
+
+            val weights = floatArrayOf(0.62f, 1.0f, 0.74f)
+            val baseHeights = floatArrayOf(3.5f, 4.5f, 3.5f)
+            for (i in 0 until 3) {
+                val bar = eqBars[i] ?: continue
+                bar.visibility = View.VISIBLE
+                val hDp = if (muted) {
+                    3.0f
+                } else {
+                    baseHeights[i] + (10.5f * smoothedLevel * weights[i])
+                }
+                val hPx = (hDp * dp).roundToInt().coerceAtLeast((3 * dp).roundToInt())
+                val lp = bar.layoutParams
+                if (lp != null && lp.height != hPx) {
+                    lp.height = hPx
+                    bar.layoutParams = lp
+                }
+                (bar.background as? GradientDrawable)?.setColor(steadyColor)
+            }
         }
     }
 
@@ -61,47 +113,84 @@ class LiveOverlayPill(
         handler.post { hideInternal() }
     }
 
+    private fun isSystemDark(): Boolean {
+        val mask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return mask == Configuration.UI_MODE_NIGHT_YES
+    }
+
     private fun showInternal() {
         if (shown) return
         try {
             val dp = context.resources.displayMetrics.density
+            val darkMode = isSystemDark()
+            val initialGreen = if (darkMode) Color.parseColor("#30D158") else Color.parseColor("#22A847")
+
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((12 * dp).toInt(), (7 * dp).toInt(), (14 * dp).toInt(), (7 * dp).toInt())
-                elevation = 10 * dp
-                background = GradientDrawable().apply {
+                setPadding((12 * dp).toInt(), (8 * dp).toInt(), (13 * dp).toInt(), (8 * dp).toInt())
+                elevation = 12 * dp
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    if (darkMode) intArrayOf(Color.parseColor("#CC262933"), Color.parseColor("#D6171922"))
+                    else intArrayOf(Color.parseColor("#D6F9FCFF"), Color.parseColor("#C8ECF3FC"))
+                ).apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = 24 * dp
-                    setColor(Color.parseColor("#EB070D11"))
-                    setStroke((1.2f * dp).toInt(), Color.parseColor("#88A3FF3C"))
+                    cornerRadius = 99 * dp
+                    setStroke((1.1f * dp).toInt().coerceAtLeast(1), if (darkMode) Color.parseColor("#44FFFFFF") else Color.parseColor("#E8FFFFFF"))
                 }
             }
 
             val dot = View(context).apply {
-                val sz = (9 * dp).toInt()
+                val sz = (8.5f * dp).toInt()
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
                     marginEnd = (8 * dp).toInt()
                 }
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#A3FF3C"))
+                    setColor(initialGreen)
                 }
             }
 
             val tv = TextView(context).apply {
-                text = "PC Mic LIVE"
-                setTextColor(Color.parseColor("#F2FBF7"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                text = "PC Mic · Live"
+                setTextColor(if (darkMode) Color.WHITE else Color.parseColor("#0A0F1A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 letterSpacing = -0.01f
                 try {
-                    typeface = ResourcesCompat.getFont(context, R.font.plus_jakarta_sans_semibold)
+                    typeface = ResourcesCompat.getFont(context, R.font.inter_semibold)
                 } catch (_: Throwable) {}
             }
 
             container.addView(dot)
             container.addView(tv)
 
+            val eqHolder = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (16 * dp).toInt()
+                ).apply { marginStart = (8 * dp).toInt() }
+            }
+            for (i in 0 until 3) {
+                val bar = View(context).apply {
+                    layoutParams = LinearLayout.LayoutParams((2.8f * dp).toInt().coerceAtLeast(2), (4 * dp).toInt()).apply {
+                        marginEnd = if (i < 2) (2.2f * dp).toInt().coerceAtLeast(2) else 0
+                    }
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = 4 * dp
+                        setColor(initialGreen)
+                    }
+                    visibility = View.VISIBLE
+                }
+                eqBars[i] = bar
+                eqHolder.addView(bar)
+            }
+            container.addView(eqHolder)
+
+            // Intentionally NO FLAG_BLUR_BEHIND so the rest of the phone screen stays 100% sharp!
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -127,6 +216,7 @@ class LiveOverlayPill(
                         touchX = ev.rawX
                         touchY = ev.rawY
                         moved = false
+                        container.animate().scaleX(0.95f).scaleY(0.95f).setDuration(110).start()
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
@@ -138,8 +228,9 @@ class LiveOverlayPill(
                         try { wm.updateViewLayout(container, lp) } catch (_: Throwable) {}
                         true
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) onTapToggleMute()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        container.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+                        if (ev.action == MotionEvent.ACTION_UP && !moved) onTapToggleMute()
                         true
                     }
                     else -> false
@@ -151,6 +242,7 @@ class LiveOverlayPill(
             dotView = dot
             labelView = tv
             params = lp
+            smoothedLevel = 0f
             shown = true
         } catch (_: Throwable) {
             shown = false
@@ -163,7 +255,9 @@ class LiveOverlayPill(
         rootView = null
         dotView = null
         labelView = null
+        for (i in 0 until 3) eqBars[i] = null
         params = null
+        smoothedLevel = 0f
         shown = false
     }
 }

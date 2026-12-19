@@ -17,18 +17,33 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
@@ -38,10 +53,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -98,8 +119,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
         prefs = PrefsManager(this)
@@ -133,7 +154,6 @@ class MainActivity : ComponentActivity() {
 
             BrokenPhoneTheme(themeId = localTheme, fontId = localFont, accentHex = localAccent) {
                 val p = LocalBpPalette.current
-                // Keep Android status bar & nav bar icons crisp white on dark themes and crisp dark on Daylight Paper!
                 SideEffect {
                     if (p.isLight) {
                         enableEdgeToEdge(
@@ -239,7 +259,7 @@ class MainActivity : ComponentActivity() {
                 ?: bonded.firstOrNull { it.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.COMPUTER }
             if (match != null) {
                 val label = match.name?.ifBlank { match.address } ?: savedName.ifBlank { match.address }
-                true to "Bluetooth paired with $label (ready)"
+                true to "Bluetooth paired with $label"
             } else {
                 false to "Pair your PC once in Android Bluetooth Settings for offline fallback"
             }
@@ -357,7 +377,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ========================================================================
-    //  ROOT SHELL: AURORA + TOP HEADER + 5 LIQUID GLASS TABS + FLOATING DOCK
+    //  ROOT SHELL: CALM SOLID CANVAS + DIRECTIONAL SPRING TABS + GLASS DOCK
     // ========================================================================
     @Composable
     private fun BrokenPhoneRootUi(
@@ -373,13 +393,12 @@ class MainActivity : ComponentActivity() {
     ) {
         val p = LocalBpPalette.current
         var selectedTab by remember { mutableIntStateOf(0) }
+        var showWorkstationSheet by remember { mutableStateOf(false) }
 
-        // Live root/shield diagnostics state
         var rootAvailable by remember { mutableStateOf<Boolean?>(if (prefs.rootDetectedCached) true else null) }
         var dozeExempt by remember { mutableStateOf(isBatteryUnrestricted()) }
         var rootStatusMsg by remember { mutableStateOf("") }
 
-        // Probe root + doze cleanly on IO thread on launch and whenever refreshNonce increments
         LaunchedEffect(refreshNonce) {
             dozeExempt = isBatteryUnrestricted()
             Thread({
@@ -393,60 +412,52 @@ class MainActivity : ComponentActivity() {
             }, "BrokenPhone-DiagProbe").apply { isDaemon = true; start() }
         }
 
+        BackHandler(enabled = showWorkstationSheet) {
+            showWorkstationSheet = false
+        }
+
         val effectiveMaster = state.masterOn || (BrokenPhoneService.instance == null && prefs.masterEnabled)
-        val isWarn = state.isYielded || state.isMuted || state.bgMicBlockedHint
-        val statusPillLabel = when {
-            !effectiveMaster -> "OFF"
-            state.isLiveStreaming -> "LIVE"
-            state.connected -> "STANDBY"
-            else -> "ARMED"
-        }
-        val statusPillColor = when {
-            !effectiveMaster -> p.textMuted
-            isWarn -> p.amber
-            state.isLiveStreaming -> p.accent
-            state.connected -> p.secondary
-            else -> p.textSecondary
-        }
+        val btPairInfo = remember(refreshNonce, prefs.pcBtMac, prefs.pcName) { queryBluetoothPairStatus() }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(p.bg)
         ) {
-            LiquidAuroraBackground(
-                isMasterOn = effectiveMaster,
-                isLive = state.isLiveStreaming,
-                isWarn = isWarn
-            )
-
-            Column(
+            // Directional spring-animated tab host
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    val forward = targetState > initialState
+                    val slideSpec = spring<IntOffset>(dampingRatio = 0.86f, stiffness = 430f)
+                    if (forward) {
+                        (slideInHorizontally(slideSpec) { it / 6 } + fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(slideSpec) { -it / 8 } + fadeOut(tween(140)))
+                    } else {
+                        (slideInHorizontally(slideSpec) { -it / 6 } + fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(slideSpec) { it / 8 } + fadeOut(tween(140)))
+                    }
+                },
+                label = "MainTabTransition",
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-            ) {
-                // Top Brand Header (BrokenMic v1.5 craft with brand-new BrokenPhone Phone<->PC emblem!)
-                TopBrandHeader(
-                    statusLabel = statusPillLabel,
-                    statusColor = statusPillColor
-                )
-
-                // Scrollable Tab Body
+            ) { tab ->
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp)
                 ) {
-                    when (selectedTab) {
+                    Spacer(Modifier.height(10.dp))
+                    when (tab) {
                         0 -> CoreTab(
                             state = state,
                             effectiveMaster = effectiveMaster,
-                            refreshNonce = refreshNonce,
+                            btPairInfo = btPairInfo,
                             rootAvailable = rootAvailable,
                             dozeExempt = dozeExempt,
+                            onOpenWorkstationSheet = { showWorkstationSheet = true },
                             onOpenDiagnostics = { selectedTab = 4 }
                         )
                         1 -> MicTab(state = state, effectiveMaster = effectiveMaster)
@@ -463,15 +474,15 @@ class MainActivity : ComponentActivity() {
                             rootStatusMsg = rootStatusMsg,
                             onUpdateAppearance = onUpdateAppearance,
                             onApplyRoot = {
-                                rootStatusMsg = "Applying KernelSU & OxygenOS shield..."
+                                rootStatusMsg = "Applying KernelSU & OxygenOS shield…"
                                 Thread({
                                     val hasRoot = RootHelper.isRootAvailable()
                                     prefs.rootDetectedCached = hasRoot
                                     if (!hasRoot) {
                                         runOnUiThread {
                                             rootAvailable = false
-                                            rootStatusMsg = "KernelSU root not granted — grant root in KernelSU Next Manager."
-                                            ToastHelper.showNow(this@MainActivity, "Grant root for BrokenPhone in KernelSU Next")
+                                            rootStatusMsg = "KernelSU root not granted — allow BrokenPhone in KernelSU Manager."
+                                            ToastHelper.showNow(this@MainActivity, "Grant root for BrokenPhone in KernelSU")
                                         }
                                         return@Thread
                                     }
@@ -482,27 +493,47 @@ class MainActivity : ComponentActivity() {
                                         dozeExempt = dozeNow
                                         uiRefreshNonce++
                                         rootStatusMsg = if (res.ok) {
-                                            "Applied ✓ Doze whitelisted, AppOps Clipboard & All-Files granted!"
+                                            "Applied ✓ Doze whitelisted, AppOps Clipboard & All-Files granted."
                                         } else {
                                             "Partial apply: ${res.output.take(90)}"
                                         }
-                                        ToastHelper.showNow(this@MainActivity, if (res.ok) "KernelSU optimizations applied ✓" else "Applied with warnings")
+                                        ToastHelper.showNow(
+                                            this@MainActivity,
+                                            if (res.ok) "KernelSU optimizations applied ✓" else "Applied with warnings"
+                                        )
                                     }
                                 }, "BrokenPhone-ApplyRoot").apply { isDaemon = true; start() }
                             }
                         )
                     }
-                    Spacer(Modifier.height(104.dp))
+                    Spacer(Modifier.height(114.dp))
                 }
             }
 
-            // Floating Glass Pill Bottom Dock (5 tabs with crisp vector icons!)
+            // Soft scroll-edge dissolve behind the floating Liquid Glass dock
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                p.scrollFadeColor.copy(alpha = 0.86f),
+                                p.scrollFadeColor
+                            )
+                        )
+                    )
+            )
+
+            // Floating Liquid Glass Dock (gliding spring active pill)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 FloatingGlassDock(
                     selectedTab = selectedTab,
@@ -510,109 +541,410 @@ class MainActivity : ComponentActivity() {
                     onSelectTab = { selectedTab = it }
                 )
             }
+
+            // Progressive-Disclosure Workstation Details Modal Sheet
+            WorkstationDetailsSheet(
+                visible = showWorkstationSheet,
+                state = state,
+                refreshNonce = refreshNonce,
+                btPairInfo = btPairInfo,
+                onDismiss = { showWorkstationSheet = false }
+            )
         }
     }
 
     @Composable
-    private fun TopBrandHeader(statusLabel: String, statusColor: Color) {
+    private fun LargeTabHeader(
+        title: String,
+        subtitle: String? = null,
+        trailing: @Composable () -> Unit
+    ) {
         val p = LocalBpPalette.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.accentSoft)
-                        .border(1.dp, p.accentBorder, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    BrokenPhoneLogoMark(accent = p.accent, secondary = p.secondary, sizeDp = 24)
-                }
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "BrokenPhone",
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.textPrimary
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(p.glassSubTileBg)
-                                .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "v2.0",
-                                fontFamily = BrokenPhoneThemes.MonoFamily,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.secondary
-                            )
-                        }
-                    }
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    text = title,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.6).sp,
+                    color = p.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
                     Text(
-                        text = prefs.deviceName.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" },
-                        fontSize = 11.5.sp,
-                        color = p.textSecondary
+                        text = subtitle,
+                        fontSize = 13.sp,
+                        color = p.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
-
-            // Right Status Capsule Pill
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(statusColor.copy(alpha = 0.14f))
-                    .border(1.dp, statusColor.copy(alpha = 0.45f), CircleShape)
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(statusColor)
-                )
-                Text(
-                    text = statusLabel,
-                    fontFamily = BrokenPhoneThemes.MonoFamily,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = statusColor
-                )
-            }
+            trailing()
         }
     }
 
     // ========================================================================
-    //  TAB 0: CORE CONNECTIVITY ENGINE & HUB
+    //  TAB 0: CORE HUB
     // ========================================================================
     @Composable
     private fun CoreTab(
         state: PhoneUiState,
         effectiveMaster: Boolean,
-        refreshNonce: Int,
+        btPairInfo: Pair<Boolean, String>,
         rootAvailable: Boolean?,
         dozeExempt: Boolean,
+        onOpenWorkstationSheet: () -> Unit,
         onOpenDiagnostics: () -> Unit
     ) {
         val p = LocalBpPalette.current
-        val btPairInfo = remember(refreshNonce, prefs.pcBtMac, prefs.pcName) { queryBluetoothPairStatus() }
         val tsEnabled = if (BrokenPhoneService.instance != null) state.remoteMode else prefs.remoteTailscaleMode
         val tsIpConfigured = prefs.pcTailscaleIp.isNotBlank()
+        val micOn = if (BrokenPhoneService.instance != null) state.micEnabled else prefs.micEnabled
+        val clipOn = if (BrokenPhoneService.instance != null) state.clipboardEnabled else prefs.clipboardEnabled
+        val filesOn = if (BrokenPhoneService.instance != null) state.filesEnabled else prefs.filesEnabled
 
-        var lanIp by remember(refreshNonce) { mutableStateOf(prefs.pcLanIp) }
-        var tsIp by remember(refreshNonce) { mutableStateOf(prefs.pcTailscaleIp) }
-        var btMac by remember(refreshNonce) { mutableStateOf(prefs.pcBtMac) }
+        val isWarn = state.isYielded || state.isMuted || state.bgMicBlockedHint
+        val (pillText, pillBg, pillFg, pillPulse) = when {
+            !effectiveMaster -> Quad("Off", p.fillSubtle, p.textSecondary, false)
+            isWarn -> Quad(if (state.isMuted) "Muted" else "Yielded", p.amberSoft, p.amberText, false)
+            state.isLiveStreaming -> Quad("Live", p.redSoft, p.redText, true)
+            state.connected -> Quad("Ready", p.greenSoft, p.greenText, false)
+            else -> Quad("Searching", p.accentSoft, p.accentText, true)
+        }
+
+        LargeTabHeader(
+            title = "BrokenPhone",
+            subtitle = prefs.deviceName.ifBlank { "${Build.MANUFACTURER} ${Build.MODEL}" }
+        ) {
+            AppleStatusPill(
+                text = pillText,
+                bgColor = pillBg,
+                fgColor = pillFg,
+                showDot = effectiveMaster,
+                pulseDot = pillPulse
+            )
+        }
+
+        // 1. Hero Continuity Card
+        val pcLabel = state.pcName.ifBlank { prefs.pcName.ifBlank { "No PC Paired" } }
+        val heroSub = when {
+            !effectiveMaster -> "Tap power to connect over USB, Wi-Fi, Tailscale, or BT"
+            state.connected -> buildString {
+                append(state.transport.label)
+                if (state.rttMs > 0.1) append(" · ${"%.1f".format(state.rttMs)} ms")
+                append(" · Data ${if (state.hasDataLane) "✓" else "…"}")
+                append(" · Files ${if (state.hasFileLane) "✓" else "…"}")
+            }
+            else -> "Probing USB, LAN Wi-Fi, Tailscale & Bluetooth…"
+        }
+
+        InsetCard(padding = PaddingValues(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BlueSquircle(sizeDp = 44.dp, cornerDp = 13.dp) { c ->
+                    LaptopVectorIcon(c, 22)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = pcLabel,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = heroSub,
+                        fontSize = 12.5.sp,
+                        color = p.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                ApplePowerCircleButton(
+                    isOn = effectiveMaster,
+                    isLive = state.isLiveStreaming,
+                    isWarn = state.isYielded || state.isMuted,
+                    onClick = { toggleMaster(!effectiveMaster) }
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AppleProminentButton(
+                    text = "Send Files",
+                    leadingIcon = { c -> SendUpVectorIcon(c, 16) },
+                    onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    modifier = Modifier.weight(1f)
+                )
+                AppleTintedButton(
+                    text = if (tsEnabled) "Tailscale On" else "Tailscale Off",
+                    bgColor = if (tsEnabled) p.tealSoft else p.fillSubtle,
+                    fgColor = if (tsEnabled) p.tealText else p.textSecondary,
+                    leadingIcon = { c -> GlobeVectorIcon(c, 15) },
+                    onClick = {
+                        applySyncedSetting(tailscaleEnabled = !tsEnabled)
+                        ToastHelper.showNow(
+                            this@MainActivity,
+                            if (!tsEnabled) "Tailscale remote link ON ✓" else "Tailscale link OFF (Room/BT only)"
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 2. Synced Modules
+        InsetSectionHeader(title = "Synced Modules", trailing = "PC ↔ Phone Live", trailingColor = p.accentText)
+        InsetCard {
+            AppleToggleRow(
+                title = "Wireless Mic",
+                subtitle = if (state.isLiveStreaming) "Streaming 48 kHz live to PC" else "On-demand 48 kHz · Mic free in standby",
+                checked = micOn,
+                onCheckedChange = { applyFeatureToggle(mic = it) },
+                leading = { CoralSquircle { c -> MicVectorIcon(c, 16) } }
+            )
+            InsetHairline(58.dp)
+            AppleToggleRow(
+                title = "Clipboard Sync",
+                subtitle = "Two-way text, links & images",
+                checked = clipOn,
+                onCheckedChange = { applyFeatureToggle(clip = it) },
+                leading = { IndigoSquircle { c -> ClipboardVectorIcon(c, 16) } }
+            )
+            InsetHairline(58.dp)
+            AppleToggleRow(
+                title = "File Transfer",
+                subtitle = "Floating PC drop card & clean phone inbox",
+                checked = filesOn,
+                onCheckedChange = { applyFeatureToggle(files = it) },
+                leading = { GreenSquircle { c -> FilesVectorIcon(c, 16) } }
+            )
+        }
+
+        // 3. Transport Mesh (Single clean 4-column strip)
+        InsetSectionHeader(title = "Transport Mesh", trailing = "Auto-Switch")
+        InsetCard(padding = PaddingValues(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TransportSlot(
+                    title = "USB",
+                    status = if (state.transport == TransportKind.USB) "Active" else "Plug-in",
+                    active = state.transport == TransportKind.USB,
+                    ready = false,
+                    icon = { c -> UsbVectorIcon(c, 16) },
+                    modifier = Modifier.weight(1f)
+                )
+                TransportVerticalRule()
+                TransportSlot(
+                    title = "Wi-Fi",
+                    status = if (state.transport == TransportKind.LAN) "Active" else "LAN",
+                    active = state.transport == TransportKind.LAN,
+                    ready = true,
+                    icon = { c -> WifiVectorIcon(c, 16) },
+                    modifier = Modifier.weight(1f)
+                )
+                TransportVerticalRule()
+                TransportSlot(
+                    title = "Tailscale",
+                    status = when {
+                        state.transport == TransportKind.TAILSCALE -> "Active"
+                        tsEnabled && tsIpConfigured -> "Ready"
+                        tsEnabled -> "No IP"
+                        else -> "Off"
+                    },
+                    active = state.transport == TransportKind.TAILSCALE,
+                    ready = tsEnabled && tsIpConfigured,
+                    icon = { c -> GlobeVectorIcon(c, 16) },
+                    onClick = { applySyncedSetting(tailscaleEnabled = !tsEnabled) },
+                    modifier = Modifier.weight(1f)
+                )
+                TransportVerticalRule()
+                TransportSlot(
+                    title = "BT",
+                    status = when {
+                        state.transport == TransportKind.BLUETOOTH -> "Active"
+                        btPairInfo.first -> "Paired"
+                        else -> "Unpaired"
+                    },
+                    active = state.transport == TransportKind.BLUETOOTH,
+                    ready = btPairInfo.first,
+                    icon = { c -> BluetoothVectorIcon(c, 16) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 4. Workstation & Readiness (Progressive Disclosure)
+        InsetSectionHeader(title = "Workstation & Readiness")
+        InsetCard {
+            val savedLan = prefs.pcLanIp.ifBlank { "Tap to configure PC" }
+            AppleNavRow(
+                title = "Connection Details",
+                subtitle = if (prefs.pcLanIp.isNotBlank()) "$savedLan · ${if (btPairInfo.first) "BT paired" else "Tap to edit"}" else savedLan,
+                subtitleMono = prefs.pcLanIp.isNotBlank(),
+                leading = { BlueSquircle { c -> LaptopVectorIcon(c, 16) } },
+                trailing = {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(p.accentSoft)
+                            .applePressClickable(pressedScale = 0.94f) {
+                                qrScannerLauncher.launch(Intent(this@MainActivity, QrScannerActivity::class.java))
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        QrScanVectorIcon(p.accentText, 13)
+                        Text("Scan QR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.accentText)
+                    }
+                },
+                showChevron = true,
+                onClick = onOpenWorkstationSheet
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "Wake-on-Packet",
+                subtitle = "Screen-off TCP/UDP :${ProtocolConstants.DEFAULT_WAKE_PORT}",
+                subtitleMono = true,
+                leading = { AmberSquircle { c -> BoltVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = if (effectiveMaster) "Armed" else "Idle",
+                        bgColor = if (effectiveMaster) p.greenSoft else p.fillSubtle,
+                        fgColor = if (effectiveMaster) p.greenText else p.textSecondary
+                    )
+                },
+                showChevron = false
+            )
+            InsetHairline(58.dp)
+            val shieldOk = state.hookConfirmedAlive || (rootAvailable == true && dozeExempt)
+            val shieldSub = buildString {
+                append(if (rootAvailable == true) "KernelSU granted" else "Tap to inspect permissions")
+                if (dozeExempt) append(" · Doze whitelisted")
+                if (state.hookConfirmedAlive) append(" · LSPosed ok")
+            }
+            AppleNavRow(
+                title = "Root & Doze Shield",
+                subtitle = shieldSub,
+                leading = {
+                    if (shieldOk) GreenSquircle { c -> ShieldVectorIcon(c, 16) }
+                    else AmberSquircle { c -> ShieldVectorIcon(c, 16) }
+                },
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (shieldOk) p.green else p.amber)
+                    )
+                },
+                showChevron = true,
+                onClick = onOpenDiagnostics
+            )
+        }
+    }
+
+    @Composable
+    private fun TransportVerticalRule() {
+        val p = LocalBpPalette.current
+        Box(
+            modifier = Modifier
+                .width(0.6.dp)
+                .height(42.dp)
+                .background(p.separator)
+        )
+    }
+
+    @Composable
+    private fun TransportSlot(
+        title: String,
+        status: String,
+        active: Boolean,
+        ready: Boolean,
+        icon: @Composable (Color) -> Unit,
+        onClick: (() -> Unit)? = null,
+        modifier: Modifier = Modifier
+    ) {
+        val p = LocalBpPalette.current
+        val slotBg by animateColorAsState(
+            targetValue = if (active) p.accentSoft else Color.Transparent,
+            animationSpec = tween(200),
+            label = "TransportSlotBg"
+        )
+        val iconColor = when {
+            active -> p.accentText
+            ready -> p.textPrimary
+            else -> p.textMuted
+        }
+        val statusColor = when {
+            active -> p.accentText
+            ready -> p.textSecondary
+            else -> p.textMuted
+        }
+        Column(
+            modifier = modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(slotBg)
+                .let { if (onClick != null) it.applePressClickable(pressedScale = 0.95f, onClick = onClick) else it }
+                .padding(vertical = 9.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            icon(iconColor)
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) p.textPrimary else p.textSecondary,
+                maxLines = 1
+            )
+            Text(
+                text = status,
+                fontSize = 10.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = statusColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    // ========================================================================
+    //  WORKSTATION DETAILS MODAL SHEET (Spring Entry + Scrim Fade)
+    // ========================================================================
+    @Composable
+    private fun WorkstationDetailsSheet(
+        visible: Boolean,
+        state: PhoneUiState,
+        refreshNonce: Int,
+        btPairInfo: Pair<Boolean, String>,
+        onDismiss: () -> Unit
+    ) {
+        val p = LocalBpPalette.current
+        var lanIp by remember(refreshNonce, visible) { mutableStateOf(prefs.pcLanIp) }
+        var tsIp by remember(refreshNonce, visible) { mutableStateOf(prefs.pcTailscaleIp) }
+        var btMac by remember(refreshNonce, visible) { mutableStateOf(prefs.pcBtMac) }
 
         LaunchedEffect(state.connected, state.pcName) {
             if (prefs.pcLanIp.isNotBlank()) lanIp = prefs.pcLanIp
@@ -620,376 +952,223 @@ class MainActivity : ComponentActivity() {
             if (prefs.pcBtMac.isNotBlank()) btMac = prefs.pcBtMac
         }
 
-        val pcLabel = state.pcName.ifBlank { prefs.pcName.ifBlank { "No PC paired yet" } }
-        val heroTitle = when {
-            !effectiveMaster -> "BrokenPhone OFF"
-            state.isLiveStreaming -> "Live · Streaming Mic"
-            state.connected -> "Connected · Ready"
-            else -> "Searching for PC…"
-        }
-        val heroSub = when {
-            !effectiveMaster -> "Tap power orb to enable USB, Wi-Fi, Tailscale & BT bridge"
-            state.connected -> buildString {
-                append("$pcLabel (${state.transport.label}")
-                if (state.rttMs > 0.1) append(" · ${"%.1f".format(state.rttMs)} ms")
-                append(") · Data ${if (state.hasDataLane) "✓" else "…"} · Files ${if (state.hasFileLane) "✓" else "…"}")
+        val saveAndReconnect = {
+            prefs.pcLanIp = lanIp.trim()
+            prefs.pcTailscaleIp = tsIp.trim()
+            prefs.pcBtMac = btMac.trim().uppercase()
+            uiRefreshNonce++
+            if (prefs.masterEnabled) {
+                startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
+            } else {
+                toggleMaster(true)
             }
-            else -> "Auto-probing USB, LAN Wi-Fi, Tailscale & Bluetooth RFCOMM"
+            ToastHelper.showNow(this@MainActivity, "Saved & reconnecting…")
+            onDismiss()
         }
 
-        // 1. Hero Core Control Card with PowerRingOrb
-        LiquidGlassCard(
-            isHero = true,
-            accentBorder = if (state.isLiveStreaming) p.accentBorder else if (state.connected) p.secondaryBorder else null
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = heroTitle,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.textPrimary
+        Box(modifier = Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = fadeIn(tween(210)),
+                exit = fadeOut(tween(170))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss
                         )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = heroSub,
-                            fontSize = 12.sp,
-                            color = p.textSecondary
-                        )
-                    }
-                    PowerRingOrb(
-                        isOn = effectiveMaster,
-                        isLive = state.isLiveStreaming,
-                        isWarn = state.isYielded || state.isMuted,
-                        onClick = { toggleMaster(!effectiveMaster) }
-                    )
-                }
-
-                // 2 Quick Action Pills: Send Files + Tailscale ON/OFF (exact BrokenMic craft!)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    GlassActionPill(
-                        text = "Send Files",
-                        highlighted = state.connected,
-                        accentColor = p.accent,
-                        leadingIcon = { c -> SendUpVectorIcon(c, 15) },
-                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassActionPill(
-                        text = if (tsEnabled) "Tailscale ON" else "Tailscale OFF",
-                        highlighted = tsEnabled,
-                        accentColor = p.secondary,
-                        leadingIcon = { c -> GlobeVectorIcon(c, 15) },
-                        onClick = {
-                            applySyncedSetting(tailscaleEnabled = !tsEnabled)
-                            ToastHelper.showNow(this@MainActivity, if (!tsEnabled) "Tailscale remote link ON ✓" else "Tailscale link OFF (Room/BT only)")
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // 2. Synced Modules Card (PC <-> Phone Live)
-        val micOn = if (BrokenPhoneService.instance != null) state.micEnabled else prefs.micEnabled
-        val clipOn = if (BrokenPhoneService.instance != null) state.clipboardEnabled else prefs.clipboardEnabled
-        val filesOn = if (BrokenPhoneService.instance != null) state.filesEnabled else prefs.filesEnabled
-
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("SYNCED MODULES", trailing = "PC ↔ Phone Live", trailingColor = p.secondary)
-                LiquidToggleRow(
-                    title = "Wireless Mic",
-                    subtitle = if (state.isLiveStreaming) "Streaming 48 kHz live to PC" else "On-demand 48 kHz Opus · Mic free in standby",
-                    checked = micOn,
-                    onCheckedChange = { applyFeatureToggle(mic = it) },
-                    leadingIcon = { c -> MicVectorIcon(c, 17) }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "Clipboard Sync",
-                    subtitle = "Two-way text, links & images (LSPosed background)",
-                    checked = clipOn,
-                    onCheckedChange = { applyFeatureToggle(clip = it) },
-                    leadingIcon = { c -> ClipboardVectorIcon(c, 17) }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "File Transfer",
-                    subtitle = "Floating PC drop card & anti-clutter phone inbox",
-                    checked = filesOn,
-                    onCheckedChange = { applyFeatureToggle(files = it) },
-                    leadingIcon = { c -> FilesVectorIcon(c, 17) }
                 )
             }
-        }
 
-        // 3. 4-Tile Zero-Conflict Transport Mesh (USB / Wi-Fi / Tailscale / BT)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                SectionOverline("ZERO-CONFLICT TRANSPORT MESH", trailing = "Auto-Switch", trailingColor = p.accent)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    TransportMeshTile(
-                        title = "USB",
-                        subtitle = if (state.transport == TransportKind.USB) "Active" else "Plug-in",
-                        active = state.transport == TransportKind.USB,
-                        ready = false,
-                        modifier = Modifier.weight(1f)
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                    initialOffsetY = { it }
+                ) + fadeIn(tween(160)),
+                exit = slideOutVertically(
+                    animationSpec = tween(200),
+                    targetOffsetY = { it }
+                ) + fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                val wsSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                val wsGlassBrush = if (p.isLight) {
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xE2F8FBFF), Color(0xD4ECF3FC), Color(0xDEF4F8FE)),
+                        start = Offset(0f, 0f),
+                        end = Offset(900f, 1100f)
                     )
-                    TransportMeshTile(
-                        title = "Wi-Fi",
-                        subtitle = if (state.transport == TransportKind.LAN) "Active" else "LAN",
-                        active = state.transport == TransportKind.LAN,
-                        ready = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TransportMeshTile(
-                        title = "Tailscale",
-                        subtitle = when {
-                            state.transport == TransportKind.TAILSCALE -> "Active"
-                            tsEnabled && tsIpConfigured -> "Ready"
-                            tsEnabled -> "No IP"
-                            else -> "Off"
-                        },
-                        active = state.transport == TransportKind.TAILSCALE,
-                        ready = tsEnabled && tsIpConfigured,
-                        onClick = { applySyncedSetting(tailscaleEnabled = !tsEnabled) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    TransportMeshTile(
-                        title = "BT",
-                        subtitle = when {
-                            state.transport == TransportKind.BLUETOOTH -> "Active"
-                            btPairInfo.first -> "Paired"
-                            else -> "Unpaired"
-                        },
-                        active = state.transport == TransportKind.BLUETOOTH,
-                        ready = btPairInfo.first,
-                        modifier = Modifier.weight(1f)
+                } else {
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xDC242731), Color(0xCE171922), Color(0xDC1B1D26)),
+                        start = Offset(0f, 0f),
+                        end = Offset(900f, 1100f)
                     )
                 }
-            }
-        }
-
-        // 4. Paired Workstation Card (with Scan QR + Paste JSON + BT MAC + Live BT Status Pill!)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "PAIRED WORKSTATION",
-                            fontFamily = BrokenPhoneThemes.MonoFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.6.sp,
-                            color = p.textSecondary
-                        )
-                        Text(
-                            text = pcLabel,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        // Built-in QR Scanner button!
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(p.accentSoft)
-                                .border(1.dp, p.accentBorder, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    qrScannerLauncher.launch(Intent(this@MainActivity, QrScannerActivity::class.java))
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            QrScanVectorIcon(p.accent, 15)
-                            Text("Scan QR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.accent)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(p.glassSubTileBg)
-                                .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                                    val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
-                                    if (txt.isNotBlank() && prefs.applyPairingJson(txt)) {
-                                        lanIp = prefs.pcLanIp
-                                        tsIp = prefs.pcTailscaleIp
-                                        btMac = prefs.pcBtMac
-                                        uiRefreshNonce++
-                                        if (prefs.masterEnabled) {
-                                            startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
-                                        }
-                                        ToastHelper.showNow(this@MainActivity, "Imported PC pairing JSON ✓")
-                                    } else {
-                                        ToastHelper.showNow(this@MainActivity, "Copy Pairing JSON in BrokenPhone PC first")
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Text("Paste JSON", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
-                        }
-                    }
+                val wsRimBrush = if (p.isLight) {
+                    Brush.verticalGradient(listOf(Color(0xEBFFFFFF), Color(0x36FFFFFF)))
+                } else {
+                    Brush.verticalGradient(listOf(Color(0x48FFFFFF), Color(0x12FFFFFF)))
                 }
-
-                GlassTextField("PC LAN IP (Room Wi-Fi)", lanIp, "192.168.10.223") { lanIp = it }
-                GlassTextField("PC Tailscale IP (Mobile Data / Remote)", tsIp, "100.x.x.x") { tsIp = it }
-                GlassTextField("PC Bluetooth MAC (Offline RFCOMM)", btMac, "AA:BB:CC:DD:EE:FF") { btMac = it }
-
-                // Live Bluetooth Pairing Status Pill
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(if (btPairInfo.first) p.accentSoft else p.amberSoft)
-                        .border(1.dp, if (btPairInfo.first) p.accentBorder else p.amberBorder, RoundedCornerShape(13.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .clip(wsSheetShape)
+                        .background(wsGlassBrush)
+                        .border(1.1.dp, wsRimBrush, wsSheetShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Grabber
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .align(Alignment.CenterHorizontally)
+                            .width(36.dp)
+                            .height(4.dp)
                             .clip(CircleShape)
-                            .background(if (btPairInfo.first) p.accent else p.amber)
+                            .background(p.textMuted.copy(alpha = 0.38f))
                     )
-                    Text(
-                        text = btPairInfo.second,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (btPairInfo.first) p.accent else p.amber
-                    )
-                }
 
-                AccentGradientButton(
-                    text = "Save & Reconnect",
-                    onClick = {
-                        prefs.pcLanIp = lanIp.trim()
-                        prefs.pcTailscaleIp = tsIp.trim()
-                        prefs.pcBtMac = btMac.trim().uppercase()
-                        uiRefreshNonce++
-                        if (prefs.masterEnabled) {
-                            startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
-                        } else {
-                            toggleMaster(true)
-                        }
-                        ToastHelper.showNow(this@MainActivity, "Saved & reconnecting…")
-                    }
-                )
-            }
-        }
-
-        // 5. Hardware Wake-on-Packet Status Card
-        LiquidGlassCard {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Hardware Wake-on-Packet",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.textPrimary
-                    )
-                    Text(
-                        text = "Screen-off listener on TCP/UDP :${ProtocolConstants.DEFAULT_WAKE_PORT}",
-                        fontFamily = BrokenPhoneThemes.MonoFamily,
-                        fontSize = 11.sp,
-                        color = p.textSecondary,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (effectiveMaster) p.accentSoft else p.glassSubTileBg)
-                        .border(1.dp, if (effectiveMaster) p.accentBorder else p.glassSubTileBorder, CircleShape)
-                        .padding(horizontal = 11.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = if (effectiveMaster) "ARMED" else "IDLE",
-                        fontFamily = BrokenPhoneThemes.MonoFamily,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (effectiveMaster) p.accent else p.textSecondary
-                    )
-                }
-            }
-        }
-
-        // 6. Shield Summary Card (taps into Settings Diagnostics)
-        LiquidGlassCard(onClick = onOpenDiagnostics) {
-            val shieldOk = state.hookConfirmedAlive || (rootAvailable == true && dozeExempt)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (shieldOk) p.accentSoft else p.amberSoft)
-                            .border(1.dp, if (shieldOk) p.accentBorder else p.amberBorder, RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
+                    // Cancel · Workstation · Done
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ShieldVectorIcon(color = if (shieldOk) p.accent else p.amber, sizeDp = 18)
-                    }
-                    Column {
                         Text(
-                            text = "KernelSU Root, Clipboard & Doze Shield",
-                            fontSize = 13.5.sp,
+                            text = "Cancel",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = p.textSecondary,
+                            modifier = Modifier
+                                .applePressClickable { onDismiss() }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                        )
+                        Text(
+                            text = "Workstation",
+                            fontSize = 16.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = p.textPrimary
                         )
-                        val detail = buildString {
-                            append(if (rootAvailable == true) "KernelSU Granted" else "Tap to inspect permissions")
-                            if (dozeExempt) append(" · Doze whitelisted")
-                            if (state.hookConfirmedAlive) append(" · LSPosed verified")
-                        }
-                        Text(text = detail, fontSize = 11.5.sp, color = p.textSecondary)
+                        Text(
+                            text = "Done",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.accentText,
+                            modifier = Modifier
+                                .applePressClickable { saveAndReconnect() }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                        )
                     }
+
+                    // Quick Pairing Actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AppleTintedButton(
+                            text = "Scan PC QR",
+                            leadingIcon = { c -> QrScanVectorIcon(c, 16) },
+                            onClick = {
+                                qrScannerLauncher.launch(Intent(this@MainActivity, QrScannerActivity::class.java))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AppleNeutralButton(
+                            text = "Paste JSON",
+                            leadingIcon = { c -> ClipboardVectorIcon(c, 15) },
+                            onClick = {
+                                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                                val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                                if (txt.isNotBlank() && prefs.applyPairingJson(txt)) {
+                                    lanIp = prefs.pcLanIp
+                                    tsIp = prefs.pcTailscaleIp
+                                    btMac = prefs.pcBtMac
+                                    uiRefreshNonce++
+                                    if (prefs.masterEnabled) {
+                                        startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
+                                    }
+                                    ToastHelper.showNow(this@MainActivity, "Imported PC pairing JSON ✓")
+                                } else {
+                                    ToastHelper.showNow(this@MainActivity, "Copy Pairing JSON in BrokenPhone PC first")
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Grouped Endpoint Fields
+                    InsetCard {
+                        AppleInsetTextField(
+                            label = "PC LAN IP (Room Wi-Fi)",
+                            value = lanIp,
+                            placeholder = "192.168.10.223"
+                        ) { lanIp = it }
+                        InsetHairline(14.dp)
+                        AppleInsetTextField(
+                            label = "PC Tailscale IP (Mobile Data / Remote)",
+                            value = tsIp,
+                            placeholder = "100.x.x.x"
+                        ) { tsIp = it }
+                        InsetHairline(14.dp)
+                        AppleInsetTextField(
+                            label = "PC Bluetooth MAC (Offline RFCOMM)",
+                            value = btMac,
+                            placeholder = "AA:BB:CC:DD:EE:FF"
+                        ) { btMac = it }
+                    }
+
+                    // Live Bluetooth Pairing Status Banner
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (btPairInfo.first) p.greenSoft else p.amberSoft)
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (btPairInfo.first) p.green else p.amber)
+                        )
+                        Text(
+                            text = btPairInfo.second,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (btPairInfo.first) p.greenText else p.amberText
+                        )
+                    }
+
+                    AppleProminentButton(
+                        text = "Save & Reconnect",
+                        onClick = saveAndReconnect,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(6.dp))
                 }
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(if (state.hookConfirmedAlive) p.accent else if (dozeExempt) p.secondary else p.amber)
-                )
             }
         }
     }
 
     // ========================================================================
-    //  TAB 1: WIRELESS MIC (BROKENMIC V1.5 CRAFT + ALL MIC SETTINGS)
+    //  TAB 1: MICROPHONE
     // ========================================================================
     @Composable
     private fun MicTab(state: PhoneUiState, effectiveMaster: Boolean) {
@@ -1006,142 +1185,118 @@ class MainActivity : ComponentActivity() {
         var overlayPill by remember { mutableStateOf(prefs.showOverlayPill) }
         var haptics by remember { mutableStateOf(prefs.hapticFeedback) }
 
-        val headline = when {
-            !effectiveMaster -> "Engine is OFF"
-            !micOn -> "Wireless Mic Disabled"
-            state.isYielded -> "Yielded to ${state.yieldedBy.ifBlank { "Phone App" }}"
-            state.isMuted -> "Microphone Muted"
-            state.isLiveStreaming -> "Live · Streaming to PC"
-            state.connected -> "Standby · Mic Free"
-            else -> "Waiting for PC"
+        LargeTabHeader(title = "Microphone") {
+            AppleSwitch(checked = micOn, onCheckedChange = { applyFeatureToggle(mic = it) })
         }
 
-        LiquidGlassCard(
-            isHero = true,
-            accentBorder = if (state.isLiveStreaming) p.accentBorder else if (state.connected && micOn) p.secondaryBorder else null
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        SectionOverline("WIRELESS MICROPHONE")
-                        Spacer(Modifier.height(3.dp))
-                        Text(text = headline, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.textPrimary)
-                        Text(
-                            text = if (state.connected) "${state.pcName} (${state.transport.label}) · 48 kHz $codec" else "Auto-switches across USB / Wi-Fi / Tailscale / BT",
-                            fontSize = 11.5.sp,
-                            color = p.textSecondary
-                        )
-                    }
-                    LiquidGlassSwitch(checked = micOn, onCheckedChange = { applyFeatureToggle(mic = it) })
-                }
+        val (statusLabel, statusBg, statusFg, pulse) = when {
+            !effectiveMaster -> Quad("Engine Off", p.fillSubtle, p.textSecondary, false)
+            !micOn -> Quad("Paused", p.fillSubtle, p.textSecondary, false)
+            state.isYielded -> Quad("Yielded to ${state.yieldedBy.ifBlank { "Phone App" }}", p.amberSoft, p.amberText, false)
+            state.isMuted -> Quad("Muted", p.amberSoft, p.amberText, false)
+            state.isLiveStreaming -> Quad("Live · Streaming", p.redSoft, p.redText, true)
+            state.connected -> Quad("Standby · Mic Free", p.tealSoft, p.tealText, false)
+            else -> Quad("Waiting for PC", p.accentSoft, p.accentText, true)
+        }
 
-                // 32-Bar Liquid Acoustic Visualizer (Exact BrokenMic v1.5 craft!)
-                LiquidAcousticVisualizer(
-                    rmsLevel = state.rmsLevel,
-                    isLive = state.isLiveStreaming,
-                    isStandby = effectiveMaster && micOn && state.connected && !state.isLiveStreaming,
-                    isMuted = state.isMuted,
-                    isYielded = state.isYielded,
-                    isMasterOn = effectiveMaster && micOn
+        // Hero Acoustic Instrument Card
+        InsetCard(padding = PaddingValues(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppleStatusPill(
+                    text = statusLabel,
+                    bgColor = statusBg,
+                    fgColor = statusFg,
+                    showDot = effectiveMaster && micOn,
+                    pulseDot = pulse
                 )
-
-                // 4 Live Telemetry Tiles (LINK / RTT / ENC / ROLE)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    TelemetryTile(
-                        label = "LINK",
-                        value = if (state.connected) state.transport.label else "Offline",
-                        valueColor = if (state.connected) p.textPrimary else p.textMuted,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TelemetryTile(
-                        label = "RTT",
-                        value = if (state.connected && state.rttMs > 0.1) "${"%.1f".format(state.rttMs)}ms" else "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    TelemetryTile(
-                        label = "ENC",
-                        value = if (state.encodeUs > 0) "${"%.1f".format(state.encodeUs / 1000.0)}ms" else "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                    TelemetryTile(
-                        label = "ROLE",
-                        value = if (state.connected) state.role else "—",
-                        valueColor = if (state.connected && state.role == "ACTIVE") p.secondary else p.textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                GlassActionPill(
-                    text = if (state.isMuted) "Unmute Microphone" else "Mute Microphone",
-                    highlighted = state.isMuted,
-                    accentColor = p.amber,
-                    leadingIcon = { c -> MuteVectorIcon(c, state.isMuted, 16) },
-                    onClick = { BrokenPhoneService.instance?.toggleMute() },
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    text = if (state.connected) "${state.pcName} · 48 kHz $codec" else "48 kHz $codec",
+                    fontSize = 12.sp,
+                    color = p.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 8.dp)
                 )
             }
+
+            Spacer(Modifier.height(14.dp))
+
+            StudioAcousticVisualizer(
+                rmsLevel = state.rmsLevel,
+                isLive = state.isLiveStreaming,
+                isStandby = effectiveMaster && micOn && state.connected && !state.isLiveStreaming,
+                isMuted = state.isMuted,
+                isYielded = state.isYielded,
+                isMasterOn = effectiveMaster && micOn
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            HairlineTelemetryStrip(
+                items = listOf(
+                    Triple("Link", if (state.connected) state.transport.label else "Offline", if (state.connected) p.textPrimary else p.textMuted),
+                    Triple("RTT", if (state.connected && state.rttMs > 0.1) "${"%.1f".format(state.rttMs)}ms" else "—", null),
+                    Triple("Encode", if (state.encodeUs > 0) "${"%.1f".format(state.encodeUs / 1000.0)}ms" else "—", null),
+                    Triple("Role", if (state.connected) state.role else "—", if (state.connected && state.role == "ACTIVE") p.greenText else p.textSecondary)
+                )
+            )
+
+            Spacer(Modifier.height(12.dp))
+
+            AppleTintedButton(
+                text = if (state.isMuted) "Unmute Microphone" else "Mute Microphone",
+                bgColor = if (state.isMuted) p.amberSoft else p.fillSubtle,
+                fgColor = if (state.isMuted) p.amberText else p.textPrimary,
+                leadingIcon = { c -> MuteVectorIcon(c, state.isMuted, 16) },
+                onClick = { BrokenPhoneService.instance?.toggleMute() },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
-        // Consolidated Mic Settings Card (Synced Shared + Local Phone)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("MIC SETTINGS", trailing = "Synced with PC", trailingColor = p.accent)
-
-                // Capture Mode
-                Text("Capture Mode", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassActionPill(
-                        text = "Auto On-Demand",
-                        highlighted = captureMode != "ALWAYS",
-                        accentColor = p.accent,
-                        onClick = { applySyncedSetting(micCaptureMode = "AUTO") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassActionPill(
-                        text = "Always Active",
-                        highlighted = captureMode == "ALWAYS",
-                        accentColor = p.accent,
-                        onClick = { applySyncedSetting(micCaptureMode = "ALWAYS") },
-                        modifier = Modifier.weight(1f)
+        // Audio Engine (Synced with PC)
+        InsetSectionHeader(title = "Audio Engine", trailing = "Synced with PC", trailingColor = p.accentText)
+        InsetCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Capture Mode", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.textSecondary)
+                    AppleSegmentedControl(
+                        options = listOf("AUTO" to "Auto On-Demand", "ALWAYS" to "Always Active"),
+                        selected = if (captureMode == "ALWAYS") "ALWAYS" else "AUTO",
+                        onSelect = { applySyncedSetting(micCaptureMode = it) }
                     )
                 }
 
-                // Codec
-                Text("Audio Codec", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassActionPill(
-                        text = "Opus 48 kHz",
-                        highlighted = codec == "OPUS",
-                        accentColor = p.accent,
-                        onClick = { applySyncedSetting(micCodec = "OPUS") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassActionPill(
-                        text = "Raw PCM16",
-                        highlighted = codec == "PCM16",
-                        accentColor = p.accent,
-                        onClick = { applySyncedSetting(micCodec = "PCM16") },
-                        modifier = Modifier.weight(1f)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Audio Codec", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.textSecondary)
+                    AppleSegmentedControl(
+                        options = listOf("OPUS" to "Opus 48 kHz", "PCM16" to "Raw PCM16"),
+                        selected = if (codec == "PCM16") "PCM16" else "OPUS",
+                        onSelect = { applySyncedSetting(micCodec = it) }
                     )
                 }
 
-                // Synced PC Input Gain Slider
-                Column {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("PC Input Gain", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("PC Input Gain", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
                         Text(
                             text = "${"%.0f".format(gain * 100f)}%",
                             fontFamily = BrokenPhoneThemes.MonoFamily,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = p.accent
+                            color = p.accentText
                         )
                     }
                     Slider(
@@ -1149,78 +1304,80 @@ class MainActivity : ComponentActivity() {
                         onValueChange = { applySyncedSetting(micInputGain = it) },
                         valueRange = 0.2f..3.0f,
                         colors = SliderDefaults.colors(
-                            thumbColor = p.accent,
+                            thumbColor = Color.White,
                             activeTrackColor = p.accent,
-                            inactiveTrackColor = p.glassSubTileBorder
+                            inactiveTrackColor = p.segTrack
                         )
                     )
                 }
-
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "High-Pass Filter (80 Hz)",
-                    subtitle = "Removes desk rumble & fan hum (synced with PC)",
-                    checked = hpf,
-                    onCheckedChange = { applySyncedSetting(micHighPass = it) }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "Adaptive Noise Gate",
-                    subtitle = "Silences quiet pauses automatically (synced with PC)",
-                    checked = gate,
-                    onCheckedChange = { applySyncedSetting(micNoiseGate = it) }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "PC AI Noise Suppression",
-                    subtitle = "Reduces background room noise on PC DSP",
-                    checked = rnnoise,
-                    onCheckedChange = { applySyncedSetting(micNoiseSuppression = it) }
-                )
-                GlassHairlineDivider()
-
-                SectionOverline("THIS PHONE HARDWARE")
-                LiquidToggleRow(
-                    title = "Hardware Noise Suppressor",
-                    subtitle = "Android AudioFX · OFF = clean raw voice",
-                    checked = hwNs,
-                    onCheckedChange = {
-                        hwNs = it
-                        prefs.hardwareNoiseSuppressor = it
-                        if (prefs.masterEnabled) {
-                            startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
-                        }
-                    }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "Floating Live Glass Pill",
-                    subtitle = "Compact draggable overlay while PC records",
-                    checked = overlayPill,
-                    onCheckedChange = {
-                        overlayPill = it
-                        prefs.showOverlayPill = it
-                        if (it && !Settings.canDrawOverlays(this@MainActivity)) {
-                            openOverlayPermissionSettings()
-                        }
-                        if (prefs.masterEnabled) {
-                            startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
-                        }
-                    }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "Subtle Haptic Pulse",
-                    subtitle = "Gentle buzz on mic capture start & stop",
-                    checked = haptics,
-                    onCheckedChange = { haptics = it; prefs.hapticFeedback = it }
-                )
             }
+
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "High-Pass Filter (80 Hz)",
+                subtitle = "Removes desk rumble & fan hum",
+                checked = hpf,
+                onCheckedChange = { applySyncedSetting(micHighPass = it) }
+            )
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Adaptive Noise Gate",
+                subtitle = "Silences quiet pauses automatically",
+                checked = gate,
+                onCheckedChange = { applySyncedSetting(micNoiseGate = it) }
+            )
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "PC AI Noise Suppression",
+                subtitle = "Reduces room background noise on PC DSP",
+                checked = rnnoise,
+                onCheckedChange = { applySyncedSetting(micNoiseSuppression = it) }
+            )
+        }
+
+        // This Phone Hardware
+        InsetSectionHeader(title = "This Phone Hardware")
+        InsetCard {
+            AppleToggleRow(
+                title = "Hardware Noise Suppressor",
+                subtitle = "Android AudioFX · OFF preserves clean raw voice",
+                checked = hwNs,
+                onCheckedChange = {
+                    hwNs = it
+                    prefs.hardwareNoiseSuppressor = it
+                    if (prefs.masterEnabled) {
+                        startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
+                    }
+                }
+            )
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Floating Live Pill",
+                subtitle = "Compact draggable overlay while PC records",
+                checked = overlayPill,
+                onCheckedChange = {
+                    overlayPill = it
+                    prefs.showOverlayPill = it
+                    if (it && !Settings.canDrawOverlays(this@MainActivity)) {
+                        openOverlayPermissionSettings()
+                    }
+                    if (prefs.masterEnabled) {
+                        startService(Intent(this@MainActivity, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
+                    }
+                }
+            )
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Subtle Haptic Pulse",
+                subtitle = "Gentle feedback on mic capture start & stop",
+                checked = haptics,
+                onCheckedChange = { haptics = it; prefs.hapticFeedback = it }
+            )
         }
     }
 
     // ========================================================================
-    //  TAB 2: TWO-WAY CLIPBOARD SYNC (ALL SETTINGS SYNCED LIVE WITH PC!)
+    //  TAB 2: CLIPBOARD
     // ========================================================================
     @Composable
     private fun ClipboardTab(state: PhoneUiState, history: List<SyncedClipItem>) {
@@ -1231,184 +1388,145 @@ class MainActivity : ComponentActivity() {
         val compressBt = if (BrokenPhoneService.instance != null) state.clipCompressOnBluetooth else prefs.clipCompressOnBluetooth
         val maxMb = if (BrokenPhoneService.instance != null) state.clipMaxImageMb else prefs.clipMaxImageMb
 
-        LiquidGlassCard(isHero = true, accentBorder = if (clipOn && state.connected) p.secondaryBorder else null) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        SectionOverline("CLIPBOARD SYNC")
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = if (clipOn) "Two-Way Sync Active" else "Clipboard Sync Paused",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.textPrimary
-                        )
-                        Text(
-                            text = "Instant text, links & images · SHA-256 echo guard",
-                            fontSize = 11.5.sp,
-                            color = p.textSecondary
-                        )
+        LargeTabHeader(
+            title = "Clipboard",
+            subtitle = if (clipOn) "Two-way text, links & images · SHA-256 guard" else "Clipboard sync paused"
+        ) {
+            AppleSwitch(checked = clipOn, onCheckedChange = { applyFeatureToggle(clip = it) })
+        }
+
+        // Quick Actions Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AppleProminentButton(
+                text = "Push Clipboard",
+                leadingIcon = { c -> SendUpVectorIcon(c, 16) },
+                onClick = {
+                    val svc = BrokenPhoneService.instance
+                    if (svc != null && svc.transportManager.isConnected) {
+                        svc.clipboardSyncManager.pushCurrentClipboardNow()
+                    } else {
+                        ToastHelper.showNow(this@MainActivity, "Connect to PC first")
                     }
-                    LiquidGlassSwitch(checked = clipOn, onCheckedChange = { applyFeatureToggle(clip = it) })
-                }
+                },
+                modifier = Modifier.weight(1f)
+            )
+            AppleNeutralButton(
+                text = "Clear",
+                onClick = { BrokenPhoneService.instance?.clipboardSyncManager?.clearHistory() }
+            )
+        }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    GlassActionPill(
-                        text = "Push Clipboard Now",
-                        highlighted = true,
-                        accentColor = p.accent,
-                        leadingIcon = { c -> SendUpVectorIcon(c, 15) },
-                        onClick = {
-                            val svc = BrokenPhoneService.instance
-                            if (svc != null && svc.transportManager.isConnected) {
-                                svc.clipboardSyncManager.pushCurrentClipboardNow()
-                            } else {
-                                ToastHelper.showNow(this@MainActivity, "Connect to PC first")
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
+        // Recent Synced Clips
+        InsetSectionHeader(title = "Recent Synced Clips", trailing = "${history.size} items")
+        InsetCard {
+            if (history.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Copy text, links, or images on either device and they sync automatically.",
+                        fontSize = 13.sp,
+                        color = p.textSecondary,
+                        textAlign = TextAlign.Center
                     )
-                    GlassActionPill(
-                        text = "Clear",
-                        onClick = { BrokenPhoneService.instance?.clipboardSyncManager?.clearHistory() }
-                    )
                 }
-
-                SectionOverline("RECENT SYNCED CLIPS", trailing = "${history.size} items", trailingColor = p.textSecondary)
-
-                if (history.isEmpty()) {
-                    Box(
+            } else {
+                history.take(10).forEachIndexed { idx, item ->
+                    if (idx > 0) InsetHairline(58.dp)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(p.glassSubTileBg)
-                            .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(14.dp))
-                            .padding(14.dp)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Copy text, links, or images on either device and they sync automatically.",
-                            fontSize = 12.sp,
-                            color = p.textSecondary
-                        )
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        history.take(10).forEach { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(p.glassSubTileBg)
-                                    .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (item.direction.startsWith("PC")) p.secondarySoft else p.accentSoft)
-                                        .border(1.dp, if (item.direction.startsWith("PC")) p.secondaryBorder else p.accentBorder, RoundedCornerShape(10.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = when (item.kind) {
-                                            "LINK" -> "URL"
-                                            "IMAGE" -> "IMG"
-                                            else -> "TXT"
-                                        },
-                                        fontFamily = BrokenPhoneThemes.MonoFamily,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (item.direction.startsWith("PC")) p.secondary else p.accent
-                                    )
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${item.kind} · ${item.direction}",
-                                        fontFamily = BrokenPhoneThemes.MonoFamily,
-                                        fontSize = 10.sp,
-                                        color = p.textSecondary
-                                    )
-                                    Text(
-                                        text = item.preview,
-                                        fontSize = 12.5.sp,
-                                        color = p.textPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(p.accentSoft)
-                                        .border(1.dp, p.accentBorder, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            BrokenPhoneService.instance?.clipboardSyncManager?.recopyHistoryItem(item)
-                                            ToastHelper.showNow(this@MainActivity, "Copied to phone clipboard ✓")
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Copy", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = p.accent)
-                                }
-                            }
+                        when (item.kind) {
+                            "LINK" -> BlueSquircle { c -> GlobeVectorIcon(c, 16) }
+                            "IMAGE" -> TealSquircle { c -> ImageVectorIcon(c, 16) }
+                            else -> IndigoSquircle { c -> DocVectorIcon(c, 16) }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${item.kind} · ${item.direction}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = p.textSecondary
+                            )
+                            Text(
+                                text = item.preview,
+                                fontSize = 14.sp,
+                                color = p.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 1.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(p.fillSubtle)
+                                .applePressClickable(pressedScale = 0.90f) {
+                                    BrokenPhoneService.instance?.clipboardSyncManager?.recopyHistoryItem(item)
+                                    ToastHelper.showNow(this@MainActivity, "Copied to phone clipboard ✓")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CopyVectorIcon(p.accentText, 16)
                         }
                     }
                 }
             }
         }
 
-        // Consolidated Clipboard Settings — ALL 4 SYNC LIVE WITH WINDOWS!
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("CLIPBOARD SETTINGS", trailing = "Synced PC ↔ Phone", trailingColor = p.accent)
-
-                LiquidToggleRow(
-                    title = "Sync Images & Screenshots",
-                    subtitle = "Transfers copied images & screenshots both ways",
-                    checked = syncImg,
-                    onCheckedChange = { applySyncedSetting(clipSyncImages = it) }
+        // Clipboard Settings
+        InsetSectionHeader(title = "Clipboard Settings", trailing = "Synced PC ↔ Phone", trailingColor = p.accentText)
+        InsetCard {
+            AppleToggleRow(
+                title = "Sync Images & Screenshots",
+                subtitle = "Transfers copied images both ways",
+                checked = syncImg,
+                onCheckedChange = { applySyncedSetting(clipSyncImages = it) }
+            )
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Ignore Passwords & Sensitive Clips",
+                subtitle = "Respects Android & password-manager privacy flags",
+                checked = ignoreSens,
+                onCheckedChange = { applySyncedSetting(clipIgnoreSensitive = it) }
+            )
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Compress Images on Bluetooth",
+                subtitle = "Auto-compresses large images over BT RFCOMM",
+                checked = compressBt,
+                onCheckedChange = { applySyncedSetting(clipCompressOnBluetooth = it) }
+            )
+            InsetHairline(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Max Synced Image Size", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                AppleSegmentedControl(
+                    options = listOf(5 to "5 MB", 10 to "10 MB", 15 to "15 MB", 25 to "25 MB"),
+                    selected = if (maxMb in listOf(5, 10, 15, 25)) maxMb else 15,
+                    onSelect = { applySyncedSetting(clipMaxImageMb = it) }
                 )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "Ignore Passwords & Sensitive Clips",
-                    subtitle = "Respects Android & password-manager privacy flags",
-                    checked = ignoreSens,
-                    onCheckedChange = { applySyncedSetting(clipIgnoreSensitive = it) }
-                )
-                GlassHairlineDivider()
-                LiquidToggleRow(
-                    title = "Compress Images on Bluetooth",
-                    subtitle = "Auto-compresses large clipboard images over BT RFCOMM",
-                    checked = compressBt,
-                    onCheckedChange = { applySyncedSetting(clipCompressOnBluetooth = it) }
-                )
-                GlassHairlineDivider()
-
-                Text("Max Synced Image Size", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(5, 10, 15, 25).forEach { mb ->
-                        GlassActionPill(
-                            text = "$mb MB",
-                            highlighted = maxMb == mb,
-                            accentColor = p.accent,
-                            onClick = { applySyncedSetting(clipMaxImageMb = mb) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
             }
         }
     }
 
     // ========================================================================
-    //  TAB 3: FILE TRANSFER (ANTI-CLUTTER + ICON GRID + CONSOLIDATED SETTINGS)
+    //  TAB 3: FILES
     // ========================================================================
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
@@ -1429,58 +1547,70 @@ class MainActivity : ComponentActivity() {
         var autoPopup by remember { mutableStateOf(prefs.autoShowIncomingSaveSheet) }
         var phoneAutoClean by remember { mutableStateOf(prefs.inboxAutoCleanHours) }
 
-        // Hero Send Card
-        LiquidGlassCard(isHero = true, accentBorder = if (filesOn && state.connected) p.secondaryBorder else null) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        SectionOverline("FILE TRANSFER")
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = if (filesOn) "Ready · Zero Downloads Clutter" else "File Transfer Paused",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.textPrimary
-                        )
-                        Text(
-                            text = "Dedicated parallel TCP :${ProtocolConstants.DEFAULT_FILE_PORT} · BT fallback",
-                            fontFamily = BrokenPhoneThemes.MonoFamily,
-                            fontSize = 10.5.sp,
-                            color = p.textSecondary
-                        )
-                    }
-                    LiquidGlassSwitch(checked = filesOn, onCheckedChange = { applyFeatureToggle(files = it) })
-                }
+        LargeTabHeader(
+            title = "Files",
+            subtitle = if (filesOn) "Parallel TCP :${ProtocolConstants.DEFAULT_FILE_PORT} · Zero Downloads clutter" else "File transfer paused"
+        ) {
+            AppleSwitch(checked = filesOn, onCheckedChange = { applyFeatureToggle(files = it) })
+        }
 
-                AccentGradientButton(
-                    text = "Choose Files to Send to PC",
-                    leadingIcon = { c -> SendUpVectorIcon(c, 18) },
-                    onClick = { filePickerLauncher.launch(arrayOf("*/*")) }
-                )
+        // Send Card
+        InsetCard(padding = PaddingValues(16.dp)) {
+            AppleProminentButton(
+                text = "Send Files to PC",
+                leadingIcon = { c -> SendUpVectorIcon(c, 17) },
+                onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Tip: Share any photo, PDF, or file from Gallery or Files → BrokenPhone for 1-tap Floating Card or Permanent Save on PC.",
+                fontSize = 12.5.sp,
+                color = p.textSecondary
+            )
 
-                Text(
-                    text = "Tip: Share any photo, PDF, or file from Gallery/Files → BrokenPhone for 1-tap Floating Card or Permanent Save on PC.",
-                    fontSize = 11.5.sp,
-                    color = p.textSecondary
-                )
-
-                if (activeTransfers.isNotEmpty()) {
-                    GlassHairlineDivider()
+            if (activeTransfers.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                InsetHairline(0.dp)
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     activeTransfers.forEach { t ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${t.direction} · ${t.fileName}", fontSize = 12.sp, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(t.status, fontFamily = BrokenPhoneThemes.MonoFamily, fontSize = 11.sp, color = p.accent)
+                        val animProgress by animateFloatAsState(
+                            targetValue = t.progressFraction.coerceIn(0f, 1f),
+                            animationSpec = tween(220),
+                            label = "TransferProg"
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${t.direction} · ${t.fileName}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = p.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Text(
+                                    text = t.status,
+                                    fontFamily = BrokenPhoneThemes.MonoFamily,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = p.accentText
+                                )
                             }
                             LinearProgressIndicator(
-                                progress = { t.progressFraction },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                progress = { animProgress },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape),
                                 color = p.accent,
-                                trackColor = p.glassSubTileBorder
+                                trackColor = p.segTrack
                             )
                         }
                     }
@@ -1488,74 +1618,66 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Pending Anti-Clutter Inbox (From PC)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionOverline(
-                    "PENDING INBOX (FROM PC)",
-                    trailing = if (pendingInbox.isEmpty()) "Spotless" else "${pendingInbox.size} waiting",
-                    trailingColor = if (pendingInbox.isEmpty()) p.textSecondary else p.accent
-                )
-                if (pendingInbox.isEmpty()) {
+        // Pending Inbox (From PC)
+        InsetSectionHeader(
+            title = "Pending Inbox (From PC)",
+            trailing = if (pendingInbox.isEmpty()) "Spotless" else "${pendingInbox.size} waiting",
+            trailingColor = if (pendingInbox.isEmpty()) p.textSecondary else p.accentText
+        )
+        InsetCard {
+            if (pendingInbox.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 18.dp)
+                ) {
                     Text(
-                        text = "Files sent from your PC wait cleanly here until you confirm a folder, share, or open temporarily — never dumped into Downloads.",
-                        fontSize = 12.sp,
+                        text = "Files sent from your PC wait cleanly here until you pick a folder, share, or open temporarily — never dumped into Downloads.",
+                        fontSize = 13.sp,
                         color = p.textSecondary
                     )
-                } else {
-                    pendingInbox.forEach { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(p.glassSubTileBg)
-                                .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(14.dp))
-                                .clickable {
-                                    startActivity(
-                                        Intent(this@MainActivity, IncomingFileActivity::class.java)
-                                            .putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
-                                    )
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(p.accentSoft)
-                                    .border(1.dp, p.accentBorder, RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                FilesVectorIcon(p.accent, 17)
+                }
+            } else {
+                pendingInbox.forEachIndexed { idx, item ->
+                    if (idx > 0) InsetHairline(58.dp)
+                    val lower = item.fileName.lowercase()
+                    AppleNavRow(
+                        title = item.fileName,
+                        subtitle = "Tap to save, share, or open temporarily",
+                        leading = {
+                            when {
+                                lower.endsWith(".apk") -> GreenSquircle { c -> ApkVectorIcon(c, 16) }
+                                lower.endsWith(".pdf") -> RedSquircle { c -> DocVectorIcon(c, 16) }
+                                lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp") ->
+                                    TealSquircle { c -> ImageVectorIcon(c, 16) }
+                                else -> BlueSquircle { c -> FilesVectorIcon(c, 16) }
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.fileName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("Tap to pick folder · Share · Open temp", fontSize = 11.sp, color = p.textSecondary)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(p.accentSoft)
-                                    .border(1.dp, p.accentBorder, RoundedCornerShape(9.dp))
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            ) {
-                                Text("Open", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = p.accent)
-                            }
+                        },
+                        trailing = {
+                            AppleStatusPill(text = "Open", bgColor = p.accentSoft, fgColor = p.accentText)
+                        },
+                        showChevron = true,
+                        onClick = {
+                            startActivity(
+                                Intent(this@MainActivity, IncomingFileActivity::class.java)
+                                    .putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
+                            )
                         }
-                    }
+                    )
                 }
             }
         }
 
-        // Consolidated File Transfer Settings (Synced Phone->PC + Phone Anti-Clutter Storage)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("PHONE → PC BEHAVIOR", trailing = "Synced PC ↔ Phone", trailingColor = p.accent)
-
-                Text("Default Share Action", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                // Clean 2-column icon grid (ZERO clipped "Sav..." pills!)
+        // Phone -> PC Behavior
+        InsetSectionHeader(title = "Phone → PC Behavior", trailing = "Synced PC ↔ Phone", trailingColor = p.accentText)
+        InsetCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Default Share Action", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
                 val modes = listOf(
                     Triple("ASK", "Always Ask", "Smart sheet"),
                     Triple(ProtocolConstants.ACTION_FLOATING_CARD, "Floating Card", "Drag + Ctrl+Alt+V"),
@@ -1568,68 +1690,97 @@ class MainActivity : ComponentActivity() {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pair.forEach { (id, title, sub) ->
                             val selected = defaultAction == id
+                            val tileBg by animateColorAsState(
+                                targetValue = if (selected) p.accentSoft else p.well,
+                                animationSpec = tween(180),
+                                label = "ShareModeBg"
+                            )
+                            val tileBorder by animateColorAsState(
+                                targetValue = if (selected) p.accentBorder else Color.Transparent,
+                                animationSpec = tween(180),
+                                label = "ShareModeBorder"
+                            )
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) p.accentSoft else p.glassSubTileBg)
-                                    .border(1.dp, if (selected) p.accentBorder else p.glassSubTileBorder, RoundedCornerShape(14.dp))
-                                    .clickable { applySyncedSetting(defaultPhoneToPcMode = id) }
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(tileBg)
+                                    .border(1.dp, tileBorder, RoundedCornerShape(13.dp))
+                                    .applePressClickable(pressedScale = 0.965f) {
+                                        applySyncedSetting(defaultPhoneToPcMode = id)
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                val ic = if (selected) p.accent else p.secondary
-                                when (id) {
-                                    ProtocolConstants.ACTION_FLOATING_CARD -> FloatingCardVectorIcon(ic, 16)
-                                    ProtocolConstants.ACTION_SAVE_DEFAULT -> FolderSaveVectorIcon(ic, 16)
-                                    ProtocolConstants.ACTION_SAVE_AS -> FolderPickVectorIcon(ic, 16)
-                                    ProtocolConstants.ACTION_COPY_CLIPBOARD -> CopyVectorIcon(ic, 15)
-                                    ProtocolConstants.ACTION_OPEN_DIRECT -> OpenExternalVectorIcon(ic, 15)
-                                    else -> SendUpVectorIcon(ic, 15)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) p.accentText else p.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = sub,
+                                        fontSize = 11.sp,
+                                        color = p.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Column {
-                                    Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) p.accent else p.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(sub, fontSize = 10.sp, color = p.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (selected) {
+                                    CheckVectorIcon(p.accentText, 14)
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                LiquidToggleRow(
-                    title = "Auto-Copy Temp Drops to PC Clipboard",
-                    subtitle = "Also arms normal Ctrl+V alongside Floating Card",
-                    checked = autoCopyTemp,
-                    onCheckedChange = { applySyncedSetting(autoCopyTempDropsToClipboard = it) }
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Auto-Copy Temp Drops to PC Clipboard",
+                subtitle = "Arms standard Ctrl+V alongside Floating Card",
+                checked = autoCopyTemp,
+                onCheckedChange = { applySyncedSetting(autoCopyTempDropsToClipboard = it) }
+            )
+            InsetHairline(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("PC Temp Staging Auto-Clean", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                AppleSegmentedControl(
+                    options = listOf(12 to "12h", 24 to "24h", 48 to "48h", 168 to "7d"),
+                    selected = if (pcAutoClean in listOf(12, 24, 48, 168)) pcAutoClean else 24,
+                    onSelect = { applySyncedSetting(stagingAutoCleanHours = it) }
                 )
+            }
+        }
 
-                Text("PC Temp Staging Auto-Clean", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(12 to "12h", 24 to "24h", 48 to "48h", 168 to "7d").forEach { (hrs, lbl) ->
-                        GlassActionPill(
-                            text = lbl,
-                            highlighted = pcAutoClean == hrs,
-                            accentColor = p.accent,
-                            onClick = { applySyncedSetting(stagingAutoCleanHours = hrs) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                GlassHairlineDivider()
-                SectionOverline("THIS PHONE STORAGE (PC → PHONE)")
-
-                GlassTextField(
-                    label = "Default Phone Save Folder (internal storage)",
-                    value = defaultFolder,
-                    placeholder = "Documents/BrokenPhone"
-                ) {
-                    defaultFolder = it
-                    prefs.defaultPhoneSaveFolder = it
-                }
-
-                Text("Pinned Quick-Save Folders (shown in 1-tap popup)", fontSize = 12.sp, color = p.textSecondary)
+        // This Phone Storage
+        InsetSectionHeader(title = "This Phone Storage (PC → Phone)")
+        InsetCard {
+            AppleInsetTextField(
+                label = "Default Phone Save Folder",
+                value = defaultFolder,
+                placeholder = "Documents/BrokenPhone"
+            ) {
+                defaultFolder = it
+                prefs.defaultPhoneSaveFolder = it
+            }
+            InsetHairline(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Text("Pinned Quick-Save Folders", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -1637,20 +1788,19 @@ class MainActivity : ComponentActivity() {
                     pinned.forEach { folder ->
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(p.glassSubTileBg)
-                                .border(1.dp, p.glassSubTileBorder, RoundedCornerShape(11.dp))
-                                .clickable {
+                                .clip(CircleShape)
+                                .background(p.well)
+                                .applePressClickable(pressedScale = 0.94f) {
                                     val updated = pinned.filterNot { it == folder }
                                     pinned = updated
                                     prefs.pinnedPhoneFolders = updated
                                 }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(folder, fontSize = 11.5.sp, color = p.textPrimary)
-                            Text("×", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = p.textMuted)
+                            Text(folder, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                            CloseVectorIcon(p.textMuted, 10)
                         }
                     }
                 }
@@ -1658,15 +1808,29 @@ class MainActivity : ComponentActivity() {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        GlassTextField("Add Pinned Folder", newPinned, "Documents/Study") { newPinned = it }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.well)
+                            .padding(horizontal = 12.dp, vertical = 11.dp)
+                    ) {
+                        if (newPinned.isEmpty()) {
+                            Text("Documents/Study", fontSize = 13.5.sp, color = p.textMuted)
+                        }
+                        BasicTextField(
+                            value = newPinned,
+                            onValueChange = { newPinned = it },
+                            singleLine = true,
+                            cursorBrush = SolidColor(p.accent),
+                            textStyle = TextStyle(fontSize = 13.5.sp, color = p.textPrimary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    GlassActionPill(
+                    AppleTintedButton(
                         text = "Add",
-                        highlighted = true,
-                        accentColor = p.accent,
                         onClick = {
                             val clean = newPinned.trim().trimStart('/')
                             if (clean.isNotBlank()) {
@@ -1678,32 +1842,33 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
-
-                LiquidToggleRow(
-                    title = "Auto-Show Save Popup When Unlocked",
-                    subtitle = "Pops 1-tap Quick-Folder sheet when PC sends a file",
-                    checked = autoPopup,
-                    onCheckedChange = { autoPopup = it; prefs.autoShowIncomingSaveSheet = it }
+            }
+            InsetHairline(14.dp)
+            AppleToggleRow(
+                title = "Auto-Show Save Sheet When Unlocked",
+                subtitle = "Opens Quick-Folder sheet when PC sends a file",
+                checked = autoPopup,
+                onCheckedChange = { autoPopup = it; prefs.autoShowIncomingSaveSheet = it }
+            )
+            InsetHairline(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Unclaimed Inbox Auto-Clean", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                AppleSegmentedControl(
+                    options = listOf(12 to "12h", 24 to "24h", 48 to "48h", 168 to "7d"),
+                    selected = if (phoneAutoClean in listOf(12, 24, 48, 168)) phoneAutoClean else 24,
+                    onSelect = { phoneAutoClean = it; prefs.inboxAutoCleanHours = it }
                 )
-
-                Text("Phone Unclaimed Inbox Auto-Clean", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(12 to "12h", 24 to "24h", 48 to "48h", 168 to "7d").forEach { (hrs, lbl) ->
-                        GlassActionPill(
-                            text = lbl,
-                            highlighted = phoneAutoClean == hrs,
-                            accentColor = p.accent,
-                            onClick = { phoneAutoClean = hrs; prefs.inboxAutoCleanHours = hrs },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
             }
         }
     }
 
     // ========================================================================
-    //  TAB 4: SETTINGS (APPEARANCE + GENERAL + LIVE PERMS/ROOT 2x2 + ABOUT US)
+    //  TAB 4: SETTINGS
     // ========================================================================
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
@@ -1728,291 +1893,404 @@ class MainActivity : ComponentActivity() {
         val storagePerm = remember(refreshNonce) { hasAllFilesAccess() }
         val overlayPerm = remember(refreshNonce) { Settings.canDrawOverlays(this@MainActivity) }
 
-        // 1. Appearance Studio (Synced Live PC <-> Phone + OS Light/Dark)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("APPEARANCE", trailing = "Synced PC ↔ Phone", trailingColor = p.accent)
-                Text(
-                    text = "Themes, fonts, and accent colors apply instantaneously here and sync live to Windows.",
-                    fontSize = 12.sp,
-                    color = p.textSecondary
-                )
+        LargeTabHeader(title = "Settings") {}
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BrokenPhoneThemes.presets.forEach { preset ->
-                        val active = currentTheme == preset.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(if (active) p.accentSoft else p.glassSubTileBg)
-                                .border(1.dp, if (active) p.accentBorder else p.glassSubTileBorder, RoundedCornerShape(15.dp))
-                                .clickable { onUpdateAppearance(preset.id, currentFont, currentAccent) }
-                                .padding(horizontal = 13.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(Modifier.size(14.dp).clip(CircleShape).background(preset.bgPreview).border(1.dp, p.border, CircleShape))
-                                Box(Modifier.size(14.dp).clip(CircleShape).background(preset.accentPreview))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(preset.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
-                                Text(preset.subtitle, fontSize = 11.sp, color = p.textSecondary)
-                            }
-                            if (active) {
-                                Text("Active", fontFamily = BrokenPhoneThemes.MonoFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = p.accent)
-                            }
-                        }
-                    }
-                }
-
-                Text("Typography", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BrokenPhoneThemes.fonts.forEach { font ->
-                        GlassActionPill(
-                            text = font.name,
-                            highlighted = currentFont == font.id,
-                            accentColor = p.accent,
-                            onClick = { onUpdateAppearance(currentTheme, font.id, currentAccent) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Text("Accent Color", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.textSecondary)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+        // 1. Appearance Studio
+        InsetSectionHeader(title = "Appearance", trailing = "Synced PC ↔ Phone", trailingColor = p.accentText, topPadding = 4.dp)
+        InsetCard {
+            // Miniature Visual Theme Cards
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Theme", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    BrokenPhoneThemes.accentSwatches.forEach { (name, hex) ->
-                        val active = currentAccent.equals(hex, ignoreCase = true)
-                        Row(
+                    BrokenPhoneThemes.presets.forEach { preset ->
+                        val active = currentTheme == preset.id || (currentTheme.isBlank() && preset.id == "system")
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) p.accentSoft else p.glassSubTileBg)
-                                .border(1.dp, if (active) p.accentBorder else p.glassSubTileBorder, RoundedCornerShape(12.dp))
-                                .clickable { onUpdateAppearance(currentTheme, currentFont, hex) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .weight(1f)
+                                .applePressClickable(pressedScale = 0.94f) {
+                                    onUpdateAppearance(preset.id, currentFont, currentAccent)
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            if (hex.isNotBlank()) {
-                                val swCol = Color((0xFF000000L or hex.removePrefix("#").toLong(16)).toInt())
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(swCol))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(
+                                        width = if (active) 2.2.dp else 1.dp,
+                                        color = if (active) p.accent else p.separator,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                            ) {
+                                if (preset.isAdaptiveSplit) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        drawRect(color = Color(0xFFF2F2F7))
+                                        val darkTri = Path().apply {
+                                            moveTo(size.width, 0f)
+                                            lineTo(size.width, size.height)
+                                            lineTo(0f, size.height)
+                                            close()
+                                        }
+                                        drawPath(darkTri, Color(0xFF141416))
+                                        drawCircle(Color(0xFF007AFF), 4.dp.toPx(), Offset(size.width * 0.28f, size.height * 0.34f))
+                                        drawCircle(Color(0xFF0A84FF), 4.dp.toPx(), Offset(size.width * 0.72f, size.height * 0.68f))
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(preset.bgPreview)
+                                            .padding(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(14.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(preset.secondaryPreview)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .width(18.dp)
+                                                .height(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (preset.id == "graphite_mono") Color(0xFFE4E4E7) else Color(0xFF007AFF))
+                                        )
+                                    }
+                                }
                             }
-                            Text(name, fontSize = 11.5.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = p.textPrimary)
+                            Text(
+                                text = preset.shortName,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) p.accentText else p.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            InsetHairline(14.dp)
+
+            // Typography (Sliding Segmented Control!)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Typography", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                AppleSegmentedControl(
+                    options = BrokenPhoneThemes.fonts.map { it.id to it.name },
+                    selected = BrokenPhoneThemes.fonts.firstOrNull { it.id == currentFont }?.id ?: "clean_sans",
+                    onSelect = { onUpdateAppearance(currentTheme, it, currentAccent) }
+                )
+            }
+
+            InsetHairline(14.dp)
+
+            // Circular Accent Swatch Dots
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val activeName = BrokenPhoneThemes.accentSwatches.firstOrNull {
+                    it.second.equals(currentAccent, ignoreCase = true)
+                }?.first ?: "Custom"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Accent Color", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = p.textPrimary)
+                    Text(activeName, fontSize = 12.5.sp, color = p.textSecondary)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BrokenPhoneThemes.accentSwatches.forEach { (_, hex) ->
+                        val active = currentAccent.equals(hex, ignoreCase = true)
+                        val dotColor = if (hex.isBlank()) Color(0xFF007AFF)
+                        else Color((0xFF000000L or hex.removePrefix("#").toLong(16)).toInt())
+
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (active) 2.2.dp else 0.dp,
+                                    color = if (active) dotColor else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .applePressClickable(pressedScale = 0.88f) {
+                                    onUpdateAppearance(currentTheme, currentFont, hex)
+                                }
+                                .padding(3.5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (active) {
+                                    CheckVectorIcon(Color.White, 13)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. General Feedback Settings
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("GENERAL & INDICATORS")
-                LiquidToggleRow(
-                    title = "Sync Completion Toasts",
-                    subtitle = "Shows a subtle Android toast whenever clipboard or file transfer succeeds",
-                    checked = showToasts,
-                    onCheckedChange = {
-                        showToasts = it
-                        prefs.showSyncToasts = it
-                        if (it) ToastHelper.showNow(this@MainActivity, "Sync completion toasts enabled ✓")
-                    }
-                )
-            }
+        // 2. General
+        InsetSectionHeader(title = "General")
+        InsetCard {
+            AppleToggleRow(
+                title = "Sync Completion Toasts",
+                subtitle = "Subtle Android toast when clipboard or files sync",
+                checked = showToasts,
+                onCheckedChange = {
+                    showToasts = it
+                    prefs.showSyncToasts = it
+                    if (it) ToastHelper.showNow(this@MainActivity, "Sync completion toasts enabled ✓")
+                },
+                leading = { RedSquircle { c -> BellVectorIcon(c, 16) } }
+            )
         }
 
-        // 3. Live Permissions Diagnostics (Every button does something real + shows live status!)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                val allCoreOk = micPerm && btPerm && notifPerm
-                SectionOverline(
-                    "PERMISSIONS DIAGNOSTICS",
-                    trailing = if (allCoreOk && storagePerm) "ALL READY ✓" else "TAP TO GRANT",
-                    trailingColor = if (allCoreOk && storagePerm) p.accent else p.amber
-                )
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TelemetryTile(
-                        label = "MICROPHONE",
-                        value = if (micPerm) "GRANTED" else "MISSING",
-                        valueColor = if (micPerm) p.accent else p.amber,
-                        onClick = {
-                            if (!micPerm) permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                            else ToastHelper.showNow(this@MainActivity, "Microphone permission is granted ✓")
-                        },
-                        modifier = Modifier.weight(1f)
+        // 3. Permissions
+        val allCoreOk = micPerm && btPerm && notifPerm && storagePerm
+        InsetSectionHeader(
+            title = "Permissions",
+            trailing = if (allCoreOk) "All Ready" else "Tap to Grant",
+            trailingColor = if (allCoreOk) p.greenText else p.amberText
+        )
+        InsetCard {
+            AppleNavRow(
+                title = "Microphone",
+                subtitle = "48 kHz wireless voice streaming",
+                leading = { CoralSquircle { c -> MicVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = if (micPerm) "Granted" else "Missing",
+                        bgColor = if (micPerm) p.greenSoft else p.amberSoft,
+                        fgColor = if (micPerm) p.greenText else p.amberText
                     )
-                    TelemetryTile(
-                        label = "BLUETOOTH",
-                        value = if (btPerm) "GRANTED" else "MISSING",
-                        valueColor = if (btPerm) p.accent else p.amber,
-                        onClick = {
-                            val missing = getMissingCorePermissions()
-                            if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
-                            else ToastHelper.showNow(this@MainActivity, "Bluetooth permissions are granted ✓")
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                },
+                showChevron = !micPerm,
+                onClick = {
+                    if (!micPerm) permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    else ToastHelper.showNow(this@MainActivity, "Microphone permission granted ✓")
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TelemetryTile(
-                        label = "NOTIFICATIONS",
-                        value = if (notifPerm) "GRANTED" else "MISSING",
-                        valueColor = if (notifPerm) p.accent else p.amber,
-                        onClick = {
-                            if (!notifPerm && Build.VERSION.SDK_INT >= 33) permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-                            else ToastHelper.showNow(this@MainActivity, "Notification permission is granted ✓")
-                        },
-                        modifier = Modifier.weight(1f)
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "Bluetooth",
+                subtitle = "Offline RFCOMM fallback & wake",
+                leading = { BlueSquircle { c -> BluetoothVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = if (btPerm) "Granted" else "Missing",
+                        bgColor = if (btPerm) p.greenSoft else p.amberSoft,
+                        fgColor = if (btPerm) p.greenText else p.amberText
                     )
-                    TelemetryTile(
-                        label = "OVERLAY PILL",
-                        value = if (overlayPerm) "ALLOWED" else "OPTIONAL",
-                        valueColor = if (overlayPerm) p.secondary else p.textSecondary,
-                        onClick = { openOverlayPermissionSettings() },
-                        modifier = Modifier.weight(1f)
-                    )
+                },
+                showChevron = !btPerm,
+                onClick = {
+                    val missing = getMissingCorePermissions()
+                    if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+                    else ToastHelper.showNow(this@MainActivity, "Bluetooth permissions granted ✓")
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassActionPill(
-                        text = if (allCoreOk) "Mic & BT Perms ✓" else "Grant Mic & BT Perms",
-                        highlighted = !allCoreOk,
-                        accentColor = if (allCoreOk) p.accent else p.amber,
-                        onClick = {
-                            val missing = getMissingCorePermissions()
-                            if (missing.isNotEmpty()) {
-                                permLauncher.launch(missing.toTypedArray())
-                            } else {
-                                ToastHelper.showNow(this@MainActivity, "All Mic, Bluetooth & Notification permissions granted ✓")
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "Notifications",
+                subtitle = "Live service status & incoming file prompts",
+                leading = { RedSquircle { c -> BellVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = if (notifPerm) "Granted" else "Missing",
+                        bgColor = if (notifPerm) p.greenSoft else p.amberSoft,
+                        fgColor = if (notifPerm) p.greenText else p.amberText
                     )
-                    GlassActionPill(
-                        text = if (storagePerm) "All-Files ✓" else "All-Files Access",
-                        highlighted = !storagePerm,
-                        accentColor = if (storagePerm) p.secondary else p.amber,
-                        onClick = {
-                            if (storagePerm) ToastHelper.showNow(this@MainActivity, "Direct folder saving (All-Files) granted ✓")
-                            else openAllFilesPermissionSettings()
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                },
+                showChevron = !notifPerm,
+                onClick = {
+                    if (!notifPerm && Build.VERSION.SDK_INT >= 33) permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                    else ToastHelper.showNow(this@MainActivity, "Notification permission granted ✓")
                 }
-            }
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "All-Files Storage",
+                subtitle = "Direct saving to pinned folders without Downloads clutter",
+                leading = { GreenSquircle { c -> FilesVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = if (storagePerm) "Granted" else "Missing",
+                        bgColor = if (storagePerm) p.greenSoft else p.amberSoft,
+                        fgColor = if (storagePerm) p.greenText else p.amberText
+                    )
+                },
+                showChevron = !storagePerm,
+                onClick = {
+                    if (storagePerm) ToastHelper.showNow(this@MainActivity, "Direct folder saving granted ✓")
+                    else openAllFilesPermissionSettings()
+                }
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "Floating Overlay Pill",
+                subtitle = "Optional compact capsule while PC records",
+                leading = { IndigoSquircle { c -> LayersVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = if (overlayPerm) "Allowed" else "Optional",
+                        bgColor = if (overlayPerm) p.tealSoft else p.fillSubtle,
+                        fgColor = if (overlayPerm) p.tealText else p.textSecondary
+                    )
+                },
+                showChevron = true,
+                onClick = { openOverlayPermissionSettings() }
+            )
         }
 
-        // 4. 2x2 KernelSU Root & Vector / LSPosed Shield Grid (Exact BrokenMic v1.5 craft!)
-        LiquidGlassCard(accentBorder = if (rootAvailable == true && dozeExempt) p.accentBorder else null) {
-            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                SectionOverline("KERNELSU ROOT & VECTOR / LSPOSED")
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TelemetryTile(
-                        label = "KERNELSU ROOT",
-                        value = when (rootAvailable) {
-                            true -> "GRANTED"
-                            false -> "NO ROOT"
-                            null -> "CHECKING"
+        // 4. KernelSU & LSPosed Shield
+        InsetSectionHeader(title = "KernelSU & LSPosed Shield")
+        InsetCard {
+            AppleNavRow(
+                title = "KernelSU Root",
+                trailing = {
+                    AppleStatusPill(
+                        text = when (rootAvailable) {
+                            true -> "Granted"
+                            false -> "No Root"
+                            null -> "Checking"
                         },
-                        valueColor = if (rootAvailable == true) p.accent else p.textSecondary,
-                        modifier = Modifier.weight(1f)
+                        bgColor = if (rootAvailable == true) p.greenSoft else p.fillSubtle,
+                        fgColor = if (rootAvailable == true) p.greenText else p.textSecondary
                     )
-                    TelemetryTile(
-                        label = "OXYGENOS DOZE",
-                        value = if (dozeExempt) "WHITELISTED" else "STANDARD",
-                        valueColor = if (dozeExempt) p.accent else p.amber,
-                        modifier = Modifier.weight(1f)
+                },
+                showChevron = false
+            )
+            InsetHairline(14.dp)
+            AppleNavRow(
+                title = "OxygenOS Doze Exemption",
+                trailing = {
+                    AppleStatusPill(
+                        text = if (dozeExempt) "Whitelisted" else "Standard",
+                        bgColor = if (dozeExempt) p.greenSoft else p.amberSoft,
+                        fgColor = if (dozeExempt) p.greenText else p.amberText
                     )
-                }
+                },
+                showChevron = false
+            )
+            InsetHairline(14.dp)
+            AppleNavRow(
+                title = "LSPosed Clipboard Hook",
+                trailing = {
+                    AppleStatusPill(
+                        text = if (state.hookConfirmedAlive) "Verified" else "Standby",
+                        bgColor = if (state.hookConfirmedAlive) p.tealSoft else p.fillSubtle,
+                        fgColor = if (state.hookConfirmedAlive) p.tealText else p.textSecondary
+                    )
+                },
+                showChevron = false
+            )
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TelemetryTile(
-                        label = "LSPOSED HOOK",
-                        value = if (state.hookConfirmedAlive) "VERIFIED" else "STANDBY",
-                        valueColor = if (state.hookConfirmedAlive) p.secondary else p.textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TelemetryTile(
-                        label = "STORAGE & CLIP",
-                        value = if (storagePerm) "GRANTED" else "NEEDS GRANT",
-                        valueColor = if (storagePerm) p.accent else p.amber,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+            if (rootStatusMsg.isNotBlank()) {
+                InsetHairline(14.dp)
+                Text(
+                    text = rootStatusMsg,
+                    fontFamily = BrokenPhoneThemes.MonoFamily,
+                    fontSize = 11.5.sp,
+                    color = p.tealText,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
 
-                if (rootStatusMsg.isNotBlank()) {
-                    Text(
-                        text = rootStatusMsg,
-                        fontFamily = BrokenPhoneThemes.MonoFamily,
-                        fontSize = 11.sp,
-                        color = p.secondary
-                    )
-                }
-
-                AccentGradientButton(
+            InsetHairline(14.dp)
+            Box(modifier = Modifier.padding(14.dp)) {
+                AppleTintedButton(
                     text = "Apply 1-Tap KernelSU Optimizations",
-                    leadingIcon = { c -> ShieldVectorIcon(c, 17) },
-                    onClick = onApplyRoot
+                    leadingIcon = { c -> ShieldVectorIcon(c, 16) },
+                    onClick = onApplyRoot,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
-        // 5. About Us Card (Creator + Version + GitHub Link + Rate/Star!)
-        LiquidGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SectionOverline("ABOUT BROKENPHONE", trailing = "v${BuildConfig.VERSION_NAME}", trailingColor = p.secondary)
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(p.accentSoft)
-                            .border(1.dp, p.accentBorder, RoundedCornerShape(14.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BrokenPhoneLogoMark(accent = p.accent, secondary = p.secondary, sizeDp = 26)
-                    }
-                    Column {
-                        Text("BrokenPhone Ecosystem", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = p.textPrimary)
-                        Text("Created by Tanvir Ahamed Likhon", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = p.accent)
-                        Text(
-                            text = "Wireless Mic · Two-Way Clipboard · Clutter-Free Files",
-                            fontSize = 11.sp,
-                            color = p.textSecondary
-                        )
-                    }
+        // 5. About
+        InsetSectionHeader(title = "About")
+        InsetCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BlueSquircle(sizeDp = 46.dp, cornerDp = 13.dp) { c ->
+                    LaptopVectorIcon(c, 22)
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    GlassActionPill(
-                        text = "GitHub Repo",
-                        highlighted = true,
-                        accentColor = p.secondary,
-                        leadingIcon = { c -> CodeRepoVectorIcon(c, 15) },
-                        onClick = { openExternalUrl(BrokenPhoneThemes.GITHUB_REPO_URL) },
-                        modifier = Modifier.weight(1f)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "BrokenPhone v${BuildConfig.VERSION_NAME}",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.textPrimary
                     )
-                    GlassActionPill(
-                        text = "Star / Rate",
-                        highlighted = true,
-                        accentColor = p.accent,
-                        leadingIcon = { c -> StarVectorIcon(c, 15) },
-                        onClick = {
-                            ToastHelper.showNow(this@MainActivity, "Thank you for starring BrokenPhone ★")
-                            openExternalUrl(BrokenPhoneThemes.GITHUB_REPO_URL)
-                        },
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = "Created by Tanvir Ahamed Likhon",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.accentText
+                    )
+                    Text(
+                        text = "Wireless Mic · Two-Way Clipboard · Clean Files",
+                        fontSize = 12.sp,
+                        color = p.textSecondary
                     )
                 }
             }
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "GitHub Repository",
+                subtitle = "github.com/likhonmain/BrokenPhone",
+                leading = { SlateSquircle { c -> CodeRepoVectorIcon(c, 15) } },
+                onClick = { openExternalUrl(BrokenPhoneThemes.GITHUB_REPO_URL) }
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "Star BrokenPhone",
+                subtitle = "Support the project on GitHub",
+                leading = { AmberSquircle { c -> StarVectorIcon(c, 15) } },
+                onClick = {
+                    ToastHelper.showNow(this@MainActivity, "Thank you for starring BrokenPhone ★")
+                    openExternalUrl(BrokenPhoneThemes.GITHUB_REPO_URL)
+                }
+            )
         }
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

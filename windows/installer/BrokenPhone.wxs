@@ -1,0 +1,91 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="BrokenPhone"
+           Manufacturer="Tanvir Ahamed Likhon"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1"
+           Scope="perMachine">
+
+    <SummaryInformation Description="BrokenPhone — Wireless Phone Mic, Two-Way Clipboard &amp; File Bridge for Windows"
+                        Manufacturer="Tanvir Ahamed Likhon" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="BrokenPhoneIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="BrokenPhoneIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/likhonmain/BrokenPhone" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/likhonmain/BrokenPhone/issues" />
+
+    <!-- Gracefully close any running tray instance during install/upgrade/uninstall -->
+    <util:CloseApplication Id="CloseBrokenPhone"
+                           Target="BrokenPhone.exe"
+                           CloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="BrokenPhone" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="BrokenPhone" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutsAndIntegration">
+      <Component Id="StartMenuShortcutComponent" Directory="ApplicationProgramsFolder" Guid="C19A44F1-7A2E-4D13-B608-291E5B7D01A1">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="BrokenPhone"
+                  Description="Wireless Phone Mic, Two-Way Clipboard &amp; File Bridge"
+                  Target="[INSTALLFOLDER]BrokenPhone.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="BrokenPhoneIcon.ico">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="TanvirLikhon.BrokenPhone" />
+        </Shortcut>
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\TanvirLikhon\BrokenPhone" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Guid="D28B55E2-8B3F-4E24-C719-3A2F6C8E12B2">
+        <Shortcut Id="DesktopShortcut"
+                  Name="BrokenPhone"
+                  Description="Wireless Phone Mic, Two-Way Clipboard &amp; File Bridge"
+                  Target="[INSTALLFOLDER]BrokenPhone.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="BrokenPhoneIcon.ico">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="TanvirLikhon.BrokenPhone" />
+        </Shortcut>
+        <RegistryValue Root="HKCU" Key="Software\TanvirLikhon\BrokenPhone" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="ExplorerIntegrationComponent" Directory="INSTALLFOLDER" Guid="E37C66D3-9C40-4F35-D82A-4B307D9F23C3">
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="BrokenPhone" Type="string" Value="&quot;[INSTALLFOLDER]BrokenPhone.exe&quot; --minimized" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\BrokenPhoneSend" Type="string" Value="Send to BrokenPhone" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\BrokenPhoneSend" Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]BrokenPhone.exe&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\*\shell\BrokenPhoneSend\command" Type="string" Value="&quot;[INSTALLFOLDER]BrokenPhone.exe&quot; --send &quot;%1&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\BrokenPhoneSend" Type="string" Value="Send to BrokenPhone" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\BrokenPhoneSend" Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]BrokenPhone.exe&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Directory\shell\BrokenPhoneSend\command" Type="string" Value="&quot;[INSTALLFOLDER]BrokenPhone.exe&quot; --send &quot;%1&quot;" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainApplication" Title="BrokenPhone" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="ShortcutsAndIntegration" />
+    </Feature>
+
+  </Package>
+</Wix>

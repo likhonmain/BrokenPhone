@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using BrokenPhone.App.Services;
 using BrokenPhone.Core.Clipboard;
@@ -79,6 +80,7 @@ public partial class FloatingDropCardWindow : Window
         SaveDefaultBtn.Content = isPermanent ? "Folder" : "Save";
         LoadThumbnail(first);
 
+        bool wasHidden = !IsVisible;
         if (!IsVisible)
         {
             Show();
@@ -89,6 +91,19 @@ public partial class FloatingDropCardWindow : Window
         }
 
         PositionAndRaiseTopmost();
+        if (wasHidden) AnimateEntrance();
+    }
+
+    private void AnimateEntrance()
+    {
+        try
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            CardRoot.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+            CardSlide.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
+                new DoubleAnimation(18.0, 0.0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
+        }
+        catch { }
     }
 
     /// <summary>Shows a live Floating Drop Card preview (using the latest received file if present, or a temp sample).</summary>

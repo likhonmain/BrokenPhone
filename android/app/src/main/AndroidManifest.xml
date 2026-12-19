@@ -76,11 +76,12 @@
             </intent-filter>
         </activity>
 
-        <!-- PC -> Phone Minimalist 1-Tap Quick-Folder Popup Sheet -->
+        <!-- PC -> Phone Minimalist 1-Tap Quick-Folder Popup Sheet (isolated taskAffinity so MainActivity stays undisturbed) -->
         <activity
             android:name=".ui.IncomingFileActivity"
             android:exported="false"
             android:excludeFromRecents="true"
+            android:taskAffinity="com.likhon.brokenphone.popup"
             android:launchMode="singleTop"
             android:theme="@style/Theme.BrokenPhone.Dialog" />
 

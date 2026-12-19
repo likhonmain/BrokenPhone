@@ -55,8 +55,8 @@ data class PhoneUiState(
     val micEnabled: Boolean = true,
     val clipboardEnabled: Boolean = true,
     val filesEnabled: Boolean = true,
-    val themeId: String = "obsidian_lime",
-    val fontId: String = "jakarta",
+    val themeId: String = "system",
+    val fontId: String = "clean_sans",
     val accentHex: String = "",
     // Two-way synced module settings (PC <-> Phone)
     val clipSyncImages: Boolean = true,
@@ -462,6 +462,7 @@ class BrokenPhoneService : Service() {
             hookConfirmedAlive = yieldCoordinator.hookAlive,
             statusDetail = "BrokenPhone is OFF"
         )
+        fileTransferManager.dismissOverlay()
         BrokenPhoneTileService.requestTileUpdate(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -1153,6 +1154,7 @@ class BrokenPhoneService : Service() {
         releaseStandbyWakeLock()
         releaseWakeBurst()
         overlayPill.hide()
+        fileTransferManager.dismissOverlay()
         clipboardSyncManager.stop()
         transportManager.stop("SERVICE_DESTROY")
         yieldCoordinator.stop()

@@ -24,9 +24,9 @@ public sealed class AppConfig
     public long FeatureSyncRevision { get; set; } = 0;
 
     // Two-way synced Appearance settings (PC <-> Phone + Windows OS Light/Dark sync)
-    public string ThemeId { get; set; } = "obsidian_lime"; // obsidian_lime | system | graphite_mono | daylight_paper | nordic_slate
-    public string FontId { get; set; } = "jakarta";        // jakarta | system | mono
-    public string AccentHex { get; set; } = "";            // optional custom hex override, e.g. "#A3FF3C"
+    public string ThemeId { get; set; } = "system";        // system | daylight_paper | obsidian_lime | nordic_slate | graphite_mono
+    public string FontId { get; set; } = "clean_sans";     // clean_sans | system | jakarta | mono
+    public string AccentHex { get; set; } = "";            // optional custom hex override, e.g. "#22A847"
     public long AppearanceRevision { get; set; } = 0;
 
     // Two-way synced Module Sub-Settings revision (Clipboard, Mic DSP/Mode/Codec, Tailscale, Shared File defaults)
@@ -78,7 +78,13 @@ public sealed class AppConfig
     public bool EnableBluetoothRfcomm { get; set; } = true;
     public bool EnableUsbAdbBridge { get; set; } = true;
     public bool EnableLanDiscovery { get; set; } = true;
-    public bool DockNearTray { get; set; } = true;
+    public bool DockNearTray { get; set; } = false;
+    public bool CloseToTray { get; set; } = true;
+    public double? WindowLeft { get; set; } = null;
+    public double? WindowTop { get; set; } = null;
+    public double? WindowWidth { get; set; } = null;
+    public double? WindowHeight { get; set; } = null;
+    public bool WindowMaximized { get; set; } = false;
     public bool StartWithWindows { get; set; } = true;
     public bool AutoStartInitialized { get; set; } = false;
     public bool StartMenuShortcutInitialized { get; set; } = false;
@@ -87,15 +93,26 @@ public sealed class AppConfig
     [System.Text.Json.Serialization.JsonIgnore]
     public bool DisablePersistence { get; set; } = false;
 
-    public static string ConfigPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "BrokenPhone",
-        "config.json");
+    /// <summary>
+    /// True when running from the self-contained Portable archive (marker file <c>portable.mode</c> next to the executable).
+    /// Portable mode stores settings/staging locally in <c>./Data</c> and avoids automatic Registry/Start Menu modifications.
+    /// </summary>
+    public static bool IsPortableMode =>
+        File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.mode"));
 
-    public static string StagingRootPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "BrokenPhone",
-        "Staging");
+    public static string ConfigPath => IsPortableMode
+        ? Path.Combine(AppContext.BaseDirectory, "Data", "config.json")
+        : Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "BrokenPhone",
+            "config.json");
+
+    public static string StagingRootPath => IsPortableMode
+        ? Path.Combine(AppContext.BaseDirectory, "Data", "Staging")
+        : Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BrokenPhone",
+            "Staging");
 
     public string GetEffectiveDefaultPcSaveFolder()
     {
@@ -130,6 +147,26 @@ public sealed class AppConfig
                     if (cfg.DropDockTop.HasValue && (double.IsNaN(cfg.DropDockTop.Value) || double.IsInfinity(cfg.DropDockTop.Value)))
                     {
                         cfg.DropDockTop = null;
+                        changed = true;
+                    }
+                    if (cfg.WindowLeft.HasValue && (double.IsNaN(cfg.WindowLeft.Value) || double.IsInfinity(cfg.WindowLeft.Value)))
+                    {
+                        cfg.WindowLeft = null;
+                        changed = true;
+                    }
+                    if (cfg.WindowTop.HasValue && (double.IsNaN(cfg.WindowTop.Value) || double.IsInfinity(cfg.WindowTop.Value)))
+                    {
+                        cfg.WindowTop = null;
+                        changed = true;
+                    }
+                    if (cfg.WindowWidth.HasValue && (double.IsNaN(cfg.WindowWidth.Value) || double.IsInfinity(cfg.WindowWidth.Value) || cfg.WindowWidth.Value < 400))
+                    {
+                        cfg.WindowWidth = null;
+                        changed = true;
+                    }
+                    if (cfg.WindowHeight.HasValue && (double.IsNaN(cfg.WindowHeight.Value) || double.IsInfinity(cfg.WindowHeight.Value) || cfg.WindowHeight.Value < 360))
+                    {
+                        cfg.WindowHeight = null;
                         changed = true;
                     }
                     if (string.IsNullOrWhiteSpace(cfg.MicCodec))
@@ -173,12 +210,12 @@ public sealed class AppConfig
                     }
                     if (string.IsNullOrWhiteSpace(cfg.ThemeId))
                     {
-                        cfg.ThemeId = "obsidian_lime";
+                        cfg.ThemeId = "system";
                         changed = true;
                     }
                     if (string.IsNullOrWhiteSpace(cfg.FontId))
                     {
-                        cfg.FontId = "jakarta";
+                        cfg.FontId = "clean_sans";
                         changed = true;
                     }
                     if (cfg.FilePort <= 0)
@@ -188,7 +225,7 @@ public sealed class AppConfig
                     }
                     if (!cfg.AutoStartInitialized)
                     {
-                        cfg.StartWithWindows = true;
+                        cfg.StartWithWindows = !IsPortableMode;
                         cfg.AutoStartInitialized = true;
                         changed = true;
                     }
@@ -204,8 +241,9 @@ public sealed class AppConfig
             DefaultPcSaveFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 "BrokenPhone"),
-            StartWithWindows = true,
-            AutoStartInitialized = true
+            StartWithWindows = !IsPortableMode,
+            AutoStartInitialized = true,
+            EnableContextMenuIntegration = !IsPortableMode
         };
         fresh.Save();
         return fresh;
@@ -222,6 +260,10 @@ public sealed class AppConfig
                 if (HudLeft.HasValue && (double.IsNaN(HudLeft.Value) || double.IsInfinity(HudLeft.Value))) HudLeft = null;
                 if (HudTop.HasValue && (double.IsNaN(HudTop.Value) || double.IsInfinity(HudTop.Value))) HudTop = null;
                 if (DropDockTop.HasValue && (double.IsNaN(DropDockTop.Value) || double.IsInfinity(DropDockTop.Value))) DropDockTop = null;
+                if (WindowLeft.HasValue && (double.IsNaN(WindowLeft.Value) || double.IsInfinity(WindowLeft.Value))) WindowLeft = null;
+                if (WindowTop.HasValue && (double.IsNaN(WindowTop.Value) || double.IsInfinity(WindowTop.Value))) WindowTop = null;
+                if (WindowWidth.HasValue && (double.IsNaN(WindowWidth.Value) || double.IsInfinity(WindowWidth.Value))) WindowWidth = null;
+                if (WindowHeight.HasValue && (double.IsNaN(WindowHeight.Value) || double.IsInfinity(WindowHeight.Value))) WindowHeight = null;
                 if (float.IsNaN(InputGain) || float.IsInfinity(InputGain)) InputGain = 1.0f;
                 if (float.IsNaN(NoiseGateThresholdDb) || float.IsInfinity(NoiseGateThresholdDb)) NoiseGateThresholdDb = -48f;
 

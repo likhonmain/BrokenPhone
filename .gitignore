@@ -2,7 +2,8 @@
 release/
 windows/**/bin/
 windows/**/obj/
-windows/BrokenPhone.Setup/Payload/
+windows/installer/stage/
+windows/installer/out/
 windows/.nupkg-cache/
 windows/NuGet.Config
 android/.gradle/

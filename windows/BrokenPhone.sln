@@ -8,8 +8,6 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BrokenPhone.App", "BrokenPh
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BrokenPhone.Tests", "BrokenPhone.Tests\BrokenPhone.Tests.csproj", "{B4C01003-4D49-4300-8003-000000000003}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BrokenPhone.Setup", "BrokenPhone.Setup\BrokenPhone.Setup.csproj", "{B4C01004-4D49-4300-8004-000000000004}"
-EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -28,9 +26,5 @@ Global
 		{B4C01003-4D49-4300-8003-000000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B4C01003-4D49-4300-8003-000000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B4C01003-4D49-4300-8003-000000000003}.Release|Any CPU.Build.0 = Release|Any CPU
-		{B4C01004-4D49-4300-8004-000000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{B4C01004-4D49-4300-8004-000000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{B4C01004-4D49-4300-8004-000000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{B4C01004-4D49-4300-8004-000000000004}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

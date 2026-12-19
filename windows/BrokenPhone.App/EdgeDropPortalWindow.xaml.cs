@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using BrokenPhone.Core.Clipboard;
 using BrokenPhone.Core.Files;
 using BrokenPhone.Core.Transports;
@@ -108,27 +109,35 @@ public partial class EdgeDropPortalWindow : Window
 
         if (expanded)
         {
-            Width = 248;
-            Height = 136;
+            Width = 258;
+            Height = 144;
             CollapsedDock.Visibility = Visibility.Collapsed;
             ExpandedCard.Visibility = Visibility.Visible;
             string target = _orchestrator.GetSnapshot().ActivePhoneName;
             PortalSub.Text = string.IsNullOrWhiteSpace(target) ? "Connect phone first" : $"Straight to {target}";
             Left = rightSide ? wa.Right - Width : wa.Left;
-            Top = Math.Clamp(savedTop - 16, wa.Top + 12, Math.Max(wa.Top + 12, wa.Bottom - Height - 12));
+            Top = Math.Clamp(savedTop - 18, wa.Top + 12, Math.Max(wa.Top + 12, wa.Bottom - Height - 12));
+            try
+            {
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                ExpandedCard.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+                ExpandedScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.92, 1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
+                ExpandedScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.92, 1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
+            }
+            catch { }
         }
         else
         {
-            Width = 36;
-            Height = 102;
+            Width = 38;
+            Height = 104;
             ExpandedCard.Visibility = Visibility.Collapsed;
             CollapsedDock.Visibility = Visibility.Visible;
             CollapsedDock.HorizontalAlignment = rightSide
                 ? System.Windows.HorizontalAlignment.Right
                 : System.Windows.HorizontalAlignment.Left;
             CollapsedDock.CornerRadius = rightSide
-                ? new CornerRadius(14, 0, 0, 14)
-                : new CornerRadius(0, 14, 14, 0);
+                ? new CornerRadius(15, 0, 0, 15)
+                : new CornerRadius(0, 15, 15, 0);
             CollapsedDock.BorderThickness = rightSide
                 ? new Thickness(1.2, 1.2, 0, 1.2)
                 : new Thickness(0, 1.2, 1.2, 1.2);

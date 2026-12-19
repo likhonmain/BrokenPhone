@@ -2,9 +2,14 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using BrokenPhone.App.Services;
 using BrokenPhone.Core.Audio;
@@ -19,6 +24,7 @@ using WpfButton = System.Windows.Controls.Button;
 using WpfColor = System.Windows.Media.Color;
 using WpfColorConverter = System.Windows.Media.ColorConverter;
 using WpfDragEventArgs = System.Windows.DragEventArgs;
+using WpfPoint = System.Windows.Point;
 using WpfRect = System.Windows.Shapes.Rectangle;
 using MicCaptureMode = BrokenPhone.Core.Protocol.CaptureMode;
 
@@ -37,14 +43,25 @@ public partial class MainWindow : Window
     private readonly EdgeDropPortalWindow _edgePortal;
     private readonly Action<string, string, bool> _toast;
     private readonly Action<string, string, MicIndicatorState> _quickBanner;
+    private readonly Action _exitApp;
 
-    private readonly WpfRect[] _heroBars = new WpfRect[28];
-    private readonly double[] _barDisplay = new double[28];
-    private readonly double[] _barTarget = new double[28];
+    private readonly WpfRect[] _heroBars = new WpfRect[30];
+    private readonly double[] _barDisplay = new double[30];
+    private readonly double[] _barTarget = new double[30];
     private readonly DispatcherTimer _barAnimTimer;
+    private readonly DispatcherTimer _boundsSaveTimer;
+
+    // Persistent Apple-style Sliding Segmented Controls (single gliding thumb — never recreated on click!)
+    private SlidingSegmentedControl<MicCaptureMode>? _segCaptureMode;
+    private SlidingSegmentedControl<string>? _segMicCodec;
+    private SlidingSegmentedControl<int>? _segClipMaxMb;
+    private SlidingSegmentedControl<int>? _segStagingHours;
+    private SlidingSegmentedControl<bool>? _segEdgeSide;
+    private SlidingSegmentedControl<string>? _segFont;
 
     private bool _suppressUiEvents = true;
     private bool _forceExit;
+    private bool _hasInitializedBounds;
     private string _lastPhonesSignature = "";
     private string _lastPairingJson = "";
     private MicIndicatorState _lastState = MicIndicatorState.Disconnected;
@@ -59,7 +76,8 @@ public partial class MainWindow : Window
         FloatingDropCardWindow dropCard,
         EdgeDropPortalWindow edgePortal,
         Action<string, string, bool> toast,
-        Action<string, string, MicIndicatorState> quickBanner)
+        Action<string, string, MicIndicatorState> quickBanner,
+        Action exitApp)
     {
         InitializeComponent();
         _orchestrator = orchestrator;
@@ -71,8 +89,10 @@ public partial class MainWindow : Window
         _edgePortal = edgePortal;
         _toast = toast;
         _quickBanner = quickBanner;
+        _exitApp = exitApp;
 
         InitVisualizerBars();
+        InitSlidingSegmentedControls();
         LoadConfigToUi();
         BuildAppearanceControls();
         RefreshClipboardHistoryUi();
@@ -87,12 +107,24 @@ public partial class MainWindow : Window
         };
         _barAnimTimer.Tick += (_, _) => StepHeroBars();
 
+        _boundsSaveTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(400)
+        };
+        _boundsSaveTimer.Tick += (_, _) =>
+        {
+            _boundsSaveTimer.Stop();
+            PersistCurrentWindowBounds();
+        };
+
+        SourceInitialized += (_, _) => ApplyNativeChromeTheme();
+
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible)
             {
                 BodyScrollViewer?.ScrollToTop();
-                Dispatcher.BeginInvoke(() => BodyScrollViewer?.ScrollToTop(), System.Windows.Threading.DispatcherPriority.Loaded);
+                Dispatcher.BeginInvoke(() => BodyScrollViewer?.ScrollToTop(), DispatcherPriority.Loaded);
                 _barAnimTimer.Start();
                 RefreshClipboardHistoryUi();
                 RefreshRecentDropsUi();
@@ -114,14 +146,25 @@ public partial class MainWindow : Window
         {
             _themeManager.ApplyFromConfig(_orchestrator.Config);
             BuildAppearanceControls();
+            _segFont?.SetSelected(_orchestrator.Config.FontId, animate: true);
         });
         _themeManager.ThemeApplied += () => Dispatcher.BeginInvoke(() =>
         {
+            ApplyNativeChromeTheme();
             BuildAppearanceControls();
-            RebuildMinimalOptionPills();
+            _lastPhonesSignature = "";
+            RefreshClipboardHistoryUi();
+            RefreshRecentDropsUi();
         });
 
         _suppressUiEvents = false;
+    }
+
+    private void ApplyNativeChromeTheme()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+            NativeMethods.ApplyNativeWindowFrame(hwnd, _themeManager.IsCurrentlyLight, _themeManager.CurrentBorderColorRef);
     }
 
     public static void PreloadQrAssembly()
@@ -163,6 +206,84 @@ public partial class MainWindow : Window
         }
     }
 
+    private void InitSlidingSegmentedControls()
+    {
+        // 1. Capture Mode (Auto On-Demand | Always Active)
+        _segCaptureMode = new SlidingSegmentedControl<MicCaptureMode>(
+            new[]
+            {
+                (MicCaptureMode.AutoOnDemand, "Auto On-Demand"),
+                (MicCaptureMode.AlwaysActive, "Always Active")
+            },
+            mode =>
+            {
+                if (_suppressUiEvents) return;
+                _orchestrator.SetCaptureMode(mode);
+            });
+        MicCaptureModeHost.Children.Clear();
+        MicCaptureModeHost.Children.Add(_segCaptureMode.Root);
+
+        // 2. Audio Codec (Opus 48 kHz | PCM16)
+        _segMicCodec = new SlidingSegmentedControl<string>(
+            new[] { ("OPUS", "Opus 48 kHz"), ("PCM16", "PCM16") },
+            code =>
+            {
+                if (_suppressUiEvents) return;
+                _orchestrator.UpdateSyncedSettings(micCodec: code);
+            },
+            StringComparer.OrdinalIgnoreCase);
+        MicCodecPanel.Children.Clear();
+        MicCodecPanel.Children.Add(_segMicCodec.Root);
+
+        // 3. Max Synced Image Size (5 MB | 10 MB | 15 MB | 25 MB)
+        _segClipMaxMb = new SlidingSegmentedControl<int>(
+            new[] { (5, "5 MB"), (10, "10 MB"), (15, "15 MB"), (25, "25 MB") },
+            mb =>
+            {
+                if (_suppressUiEvents) return;
+                _orchestrator.UpdateSyncedSettings(clipMaxImageMb: mb);
+            });
+        ClipMaxMbPanel.Children.Clear();
+        ClipMaxMbPanel.Children.Add(_segClipMaxMb.Root);
+
+        // 4. Temp Staging Auto-Clean (12h | 24h | 48h | 7d)
+        _segStagingHours = new SlidingSegmentedControl<int>(
+            new[] { (12, "12h"), (24, "24h"), (48, "48h"), (168, "7d") },
+            hours =>
+            {
+                if (_suppressUiEvents) return;
+                _orchestrator.UpdateSyncedSettings(stagingAutoCleanHours: hours);
+            });
+        StagingCleanHoursPanel.Children.Clear();
+        StagingCleanHoursPanel.Children.Add(_segStagingHours.Root);
+
+        // 5. Edge Dock Side (Left | Right)
+        _segEdgeSide = new SlidingSegmentedControl<bool>(
+            new[] { (false, "Left"), (true, "Right") },
+            rightSide =>
+            {
+                if (_suppressUiEvents) return;
+                _orchestrator.Config.EdgePortalRightSide = rightSide;
+                _orchestrator.Config.Save();
+                _edgePortal.ApplyConfigLayout();
+            });
+        EdgeSidePanel.Children.Clear();
+        EdgeSidePanel.Children.Add(_segEdgeSide.Root);
+
+        // 6. Typography (Clean Sans | System | Jakarta | Mono)
+        _segFont = new SlidingSegmentedControl<string>(
+            ThemeManager.Fonts.Select(f => (f.Id, f.Name)).ToArray(),
+            fontId =>
+            {
+                if (_suppressUiEvents) return;
+                _orchestrator.SetAppearance(_orchestrator.Config.ThemeId, fontId, _orchestrator.Config.AccentHex);
+                _themeManager.ApplyFromConfig(_orchestrator.Config);
+            },
+            StringComparer.OrdinalIgnoreCase);
+        FontPresetsHost.Children.Clear();
+        FontPresetsHost.Children.Add(_segFont.Root);
+    }
+
     private void LoadConfigToUi()
     {
         bool prev = _suppressUiEvents;
@@ -172,14 +293,16 @@ public partial class MainWindow : Window
         MasterPowerToggle.IsChecked = c.MasterEnabled;
         SyncFeatureCheckboxesFromConfig();
 
-        // Core Tailscale button + settings checkbox
+        // Core Tailscale button + settings checkbox (dynamic resources so live Light/Dark switch repaints immediately)
         TailscaleQuickBtn.Content = c.TailscaleEnabled ? "Tailscale: ON" : "Tailscale: OFF";
-        TailscaleQuickBtn.BorderBrush = (WpfBrush)FindResource(c.TailscaleEnabled ? "BrushBrandBorder" : "BrushHairline");
+        TailscaleQuickBtn.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, c.TailscaleEnabled ? "BrushTealSoft" : "BrushSurfaceRaised");
+        TailscaleQuickBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, c.TailscaleEnabled ? "BrushTealText" : "BrushTextSecondary");
+        TailscaleQuickBtn.SetResourceReference(System.Windows.Controls.Control.BorderBrushProperty, c.TailscaleEnabled ? "BrushTealSoft" : "BrushHairline");
         ChkTailscaleEnabled.IsChecked = c.TailscaleEnabled;
 
         // Mic settings
-        ModeAutoBtn.IsChecked = c.CaptureMode == MicCaptureMode.AutoOnDemand;
-        ModeAlwaysBtn.IsChecked = c.CaptureMode == MicCaptureMode.AlwaysActive;
+        _segCaptureMode?.SetSelected(c.CaptureMode, animate: !prev);
+        _segMicCodec?.SetSelected(c.MicCodec, animate: !prev);
         GainSlider.Value = Math.Clamp(c.InputGain, 0.2f, 4.0f);
         GainValueText.Text = $"{c.InputGain:F1}x";
         ChkHighPass.IsChecked = c.EnableHighPassFilter;
@@ -192,6 +315,7 @@ public partial class MainWindow : Window
         ChkClipIgnoreSensitive.IsChecked = c.ClipIgnoreSensitive;
         ChkClipCompressBt.IsChecked = c.ClipCompressOnBluetooth;
         ChkClipShowBanner.IsChecked = c.ClipShowSyncBanner;
+        _segClipMaxMb?.SetSelected(c.ClipMaxImageMb, animate: !prev);
 
         // File transfer settings
         DefaultPcFolderText.Text = c.GetEffectiveDefaultPcSaveFolder();
@@ -199,11 +323,16 @@ public partial class MainWindow : Window
         ChkEdgeDropPortal.IsChecked = c.EnableEdgeDropPortal;
         ChkContextMenu.IsChecked = c.EnableContextMenuIntegration;
         ChkAutoCopyDrops.IsChecked = c.AutoCopyTempDropsToClipboard;
-        RebuildMinimalOptionPills();
+        _segStagingHours?.SetSelected(c.StagingAutoCleanHours, animate: !prev);
+        _segEdgeSide?.SetSelected(c.EdgePortalRightSide, animate: !prev);
+
+        // Typography
+        _segFont?.SetSelected(c.FontId, animate: !prev);
 
         // System settings
         ChkStartWithWindows.IsChecked = c.StartWithWindows;
         ChkStartMinimized.IsChecked = c.StartMinimizedToTray;
+        ChkCloseToTray.IsChecked = c.CloseToTray;
         ChkDockNearTray.IsChecked = c.DockNearTray;
         ChkStartMenuShortcut.IsChecked = NativeMethods.IsStartMenuShortcutPresent();
         ChkUsbAdb.IsChecked = c.EnableUsbAdbBridge;
@@ -246,35 +375,140 @@ public partial class MainWindow : Window
         }
     }
 
-    public void PositionWindowForDisplay()
+    public void EnsureInitialPosition()
     {
+        if (_hasInitializedBounds) return;
+        _hasInitializedBounds = true;
+
         var wa = SystemParameters.WorkArea;
-        if (_orchestrator.Config.DockNearTray)
+        var cfg = _orchestrator.Config;
+
+        double targetW = cfg.WindowWidth is double cw && cw >= MinWidth ? cw : 860;
+        double targetH = cfg.WindowHeight is double ch && ch >= MinHeight ? ch : 620;
+        Width = Math.Clamp(targetW, MinWidth, Math.Max(MinWidth, wa.Width - 32));
+        Height = Math.Clamp(targetH, MinHeight, Math.Max(MinHeight, wa.Height - 36));
+
+        if (!cfg.DockNearTray && cfg.WindowLeft.HasValue && cfg.WindowTop.HasValue &&
+            IsPointOnVirtualScreen(cfg.WindowLeft.Value, cfg.WindowTop.Value, Width, Height))
         {
-            Left = wa.Right - Width - 10;
-            Top = wa.Bottom - Height - 6;
+            Left = cfg.WindowLeft.Value;
+            Top = cfg.WindowTop.Value;
         }
         else
         {
-            Left = wa.Left + (wa.Width - Width) / 2;
-            Top = wa.Top + (wa.Height - Height) / 2;
+            PositionWindowForDisplay();
         }
+
+        if (cfg.WindowMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+        UpdateMaximizeChromeState();
+    }
+
+    private static bool IsPointOnVirtualScreen(double left, double top, double width, double height)
+    {
+        double vsLeft = SystemParameters.VirtualScreenLeft;
+        double vsTop = SystemParameters.VirtualScreenTop;
+        double vsRight = vsLeft + SystemParameters.VirtualScreenWidth;
+        double vsBottom = vsTop + SystemParameters.VirtualScreenHeight;
+        return left + width > vsLeft + 60 && left < vsRight - 60
+            && top + 40 > vsTop && top < vsBottom - 60;
+    }
+
+    public void PositionWindowForDisplay()
+    {
+        var wa = SystemParameters.WorkArea;
+        Width = Math.Clamp(Width, MinWidth, Math.Max(MinWidth, wa.Width - 32));
+        Height = Math.Clamp(Height, MinHeight, Math.Max(MinHeight, wa.Height - 36));
+        if (_orchestrator.Config.DockNearTray)
+        {
+            Left = Math.Max(wa.Left + 10, wa.Right - Width - 10);
+            Top = Math.Max(wa.Top + 10, wa.Bottom - Height - 10);
+        }
+        else
+        {
+            Left = wa.Left + Math.Max(0, (wa.Width - Width) / 2);
+            Top = wa.Top + Math.Max(0, (wa.Height - Height) / 2);
+        }
+    }
+
+    private void Window_StateChanged(object? sender, EventArgs e)
+    {
+        UpdateMaximizeChromeState();
+        if (_hasInitializedBounds && WindowState != WindowState.Minimized)
+        {
+            _orchestrator.Config.WindowMaximized = WindowState == WindowState.Maximized;
+            _boundsSaveTimer.Stop();
+            _boundsSaveTimer.Start();
+        }
+    }
+
+    private void UpdateMaximizeChromeState()
+    {
+        bool maximized = WindowState == WindowState.Maximized;
+        RootFrame.Margin = maximized ? new Thickness(7) : new Thickness(0);
+        MaximizeIconPath.Data = Geometry.Parse(maximized
+            ? "M7,4 H19 V16 M5,8 H16 V19 H5 Z"
+            : "M5,5 H19 V19 H5 Z");
+        MaximizeRestoreBtn.ToolTip = maximized ? "Restore Down" : "Maximize";
+    }
+
+    private void Window_BoundsChanged(object? sender, EventArgs e)
+    {
+        if (!_hasInitializedBounds || !IsVisible || WindowState != WindowState.Normal) return;
+        _boundsSaveTimer.Stop();
+        _boundsSaveTimer.Start();
+    }
+
+    private void PersistCurrentWindowBounds()
+    {
+        if (!_hasInitializedBounds) return;
+        var cfg = _orchestrator.Config;
+        if (WindowState == WindowState.Normal && !double.IsNaN(Left) && !double.IsNaN(Top) && ActualWidth >= MinWidth && ActualHeight >= MinHeight)
+        {
+            cfg.WindowLeft = Left;
+            cfg.WindowTop = Top;
+            cfg.WindowWidth = ActualWidth;
+            cfg.WindowHeight = ActualHeight;
+        }
+        if (WindowState != WindowState.Minimized)
+            cfg.WindowMaximized = WindowState == WindowState.Maximized;
+        cfg.Save();
     }
 
     public void ForceExit()
     {
+        _boundsSaveTimer.Stop();
+        PersistCurrentWindowBounds();
         _forceExit = true;
         Close();
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        _boundsSaveTimer.Stop();
+        PersistCurrentWindowBounds();
         if (!_forceExit)
         {
             e.Cancel = true;
-            Hide();
+            if (_orchestrator.Config.CloseToTray)
+            {
+                Hide();
+            }
+            else
+            {
+                _exitApp();
+            }
         }
     }
+
+    private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void MaximizeRestoreBtn_Click(object sender, RoutedEventArgs e)
+        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
 
     private void Window_DragOver(object sender, WpfDragEventArgs e)
     {
@@ -297,19 +531,10 @@ public partial class MainWindow : Window
         }
     }
 
-    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.LeftButton == MouseButtonState.Pressed)
-        {
-            try { DragMove(); } catch { }
-        }
-    }
-
-    private void HideToTrayBtn_Click(object sender, RoutedEventArgs e) => Hide();
-
     private void NavTab_Checked(object sender, RoutedEventArgs e)
     {
         if (PanelOverview == null) return;
+
         PanelOverview.Visibility = TabOverview.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelMic.Visibility = TabMic.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelClipboard.Visibility = TabClipboard.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
@@ -317,14 +542,53 @@ public partial class MainWindow : Window
         PanelSettings.Visibility = TabSettings.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         BodyScrollViewer?.ScrollToTop();
 
-        if (TabOverview.IsChecked == true) RefreshEndpointsAndQr();
-        if (TabMic.IsChecked == true) RefreshVirtualMicHealth();
-        if (TabClipboard.IsChecked == true) RefreshClipboardHistoryUi();
-        if (TabFiles.IsChecked == true)
+        UIElement activePanel = PanelOverview;
+        if (TabOverview.IsChecked == true)
         {
+            ToolbarTitleText.Text = "Core";
+            activePanel = PanelOverview;
+            RefreshEndpointsAndQr();
+        }
+        else if (TabMic.IsChecked == true)
+        {
+            ToolbarTitleText.Text = "Microphone";
+            activePanel = PanelMic;
+            RefreshVirtualMicHealth();
+        }
+        else if (TabClipboard.IsChecked == true)
+        {
+            ToolbarTitleText.Text = "Clipboard";
+            activePanel = PanelClipboard;
+            RefreshClipboardHistoryUi();
+        }
+        else if (TabFiles.IsChecked == true)
+        {
+            ToolbarTitleText.Text = "Files";
+            activePanel = PanelFiles;
             RefreshRecentDropsUi();
             RefreshWin11MenuStatus();
         }
+        else if (TabSettings.IsChecked == true)
+        {
+            ToolbarTitleText.Text = "Settings";
+            activePanel = PanelSettings;
+        }
+
+        AnimatePanelIn(activePanel);
+    }
+
+    private static void AnimatePanelIn(UIElement panel)
+    {
+        try
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            panel.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+            if (panel.RenderTransform is TranslateTransform tx)
+            {
+                tx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10.0, 0.0, TimeSpan.FromMilliseconds(240)) { EasingFunction = ease });
+            }
+        }
+        catch { }
     }
 
     public void UpdateFromSnapshot(LiveTelemetrySnapshot snap)
@@ -342,23 +606,32 @@ public partial class MainWindow : Window
             ? "Paused"
             : connected ? $"{snap.ActivePhoneName} · {tShort} {snap.RttMs:F0}ms" : "Waiting for phone";
 
-        HeaderStatusDot.Fill = snap.IndicatorState switch
+        string dotKey = snap.IndicatorState switch
         {
-            MicIndicatorState.Live => (WpfBrush)FindResource("BrushBrand"),
-            MicIndicatorState.Standby => (WpfBrush)FindResource("BrushSecondaryAccent"),
-            MicIndicatorState.Muted or MicIndicatorState.PausedYielded => (WpfBrush)FindResource("BrushAmber"),
-            MicIndicatorState.Error => (WpfBrush)FindResource("BrushCrimson"),
-            _ => (WpfBrush)FindResource("BrushTextMuted")
+            MicIndicatorState.Live => "BrushCrimson",
+            MicIndicatorState.Standby => "BrushGreen",
+            MicIndicatorState.Muted or MicIndicatorState.PausedYielded => "BrushAmber",
+            MicIndicatorState.Error => "BrushCrimson",
+            _ => "BrushTextMuted"
         };
+        HeaderStatusDot.SetResourceReference(Shape.FillProperty, dotKey);
 
-        // Core Hero + 4-Tile Transport Mesh live highlight!
+        // Sidebar Mini Phone Card + Live Mic Indicator Dot
+        SidebarPhoneDot.SetResourceReference(Shape.FillProperty, connected ? "BrushGreen" : "BrushTextMuted");
+        SidebarPhoneName.Text = connected ? snap.ActivePhoneName : "No Phone Linked";
+        SidebarPhoneSub.Text = !snap.MasterEnabled
+            ? "Bridge paused"
+            : connected ? $"{tShort} · {snap.RttMs:F0} ms" : "Waiting for phone…";
+        SidebarMicLiveDot.Visibility = snap.IndicatorState == MicIndicatorState.Live ? Visibility.Visible : Visibility.Collapsed;
+
+        // Core Hero + Transport Mesh
         OverviewTitle.Text = !snap.MasterEnabled
             ? "BrokenPhone is Off"
             : connected ? snap.ActivePhoneName : "Waiting for phone";
 
         string lanes = connected
             ? $"Audio: {tShort} · Data: {(snap.ActiveHasDataLane ? "Ready" : "Connecting")} · Files: {(snap.ActiveHasFileLane ? "Ready" : "Connecting")}"
-            : "Open BrokenPhone on your phone on USB, Wi-Fi, Tailscale, or Bluetooth.";
+            : "Open BrokenPhone on your phone over USB, Wi-Fi, Tailscale, or Bluetooth.";
         OverviewSubtitle.Text = !snap.MasterEnabled ? "Press Ctrl+Alt+P or flip the top switch to reconnect." : lanes;
         OverviewTransportText.Text = connected ? tShort : "Offline";
         OverviewRttText.Text = connected ? $"{snap.RttMs:F0} ms" : "— ms";
@@ -374,8 +647,8 @@ public partial class MainWindow : Window
         ModMicSub.Text = !snap.MicEnabled
             ? "Disabled on PC & Phone"
             : snap.IndicatorState == MicIndicatorState.Live
-                ? $"LIVE → {(string.IsNullOrWhiteSpace(snap.ActiveWindowsApp) ? "Always Active" : snap.ActiveWindowsApp)}"
-                : "On-demand 48 kHz Opus · Phone mic free when idle";
+                ? $"Live → {(string.IsNullOrWhiteSpace(snap.ActiveWindowsApp) ? "Always Active" : snap.ActiveWindowsApp)}"
+                : "On-demand 48 kHz Opus · Mic free when idle";
 
         // Mic Section telemetry
         MicStatusTitle.Text = !snap.MicEnabled ? "Mic module disabled" : snap.StatusText;
@@ -384,6 +657,9 @@ public partial class MainWindow : Window
             : "Activates automatically when Discord, Meet, Zoom, OBS, or Antigravity opens the mic.";
 
         MuteBtn.Content = snap.PcMuted ? "Unmute" : "Mute";
+        MuteBtn.SetResourceReference(System.Windows.Controls.Control.BackgroundProperty, snap.PcMuted ? "BrushAmberSoft" : "BrushSurfaceRaised");
+        MuteBtn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, snap.PcMuted ? "BrushAmberText" : "BrushTextPrimary");
+
         HeroDbText.Text = snap.IndicatorState == MicIndicatorState.Live && snap.DbFs > -85f
             ? $"{snap.DbFs:F1} dBFS"
             : "-inf dB";
@@ -409,17 +685,17 @@ public partial class MainWindow : Window
 
     private void UpdateMeshTile(Border tile, TextBlock sub, bool active, string idleLabel)
     {
-        tile.Background = (WpfBrush)FindResource(active ? "BrushBrandSoft" : "BrushWellRecessed");
-        tile.BorderBrush = (WpfBrush)FindResource(active ? "BrushBrandBorder" : "BrushHairline");
+        tile.SetResourceReference(Border.BackgroundProperty, active ? "BrushBrandSoft" : "BrushWellRecessed");
+        tile.SetResourceReference(Border.BorderBrushProperty, active ? "BrushBrandBorder" : "BrushHairline");
         sub.Text = active ? "Active" : idleLabel;
-        sub.Foreground = (WpfBrush)FindResource(active ? "BrushBrand" : "BrushTextSecondary");
+        sub.SetResourceReference(TextBlock.ForegroundProperty, active ? "BrushBrandLink" : "BrushTextSecondary");
     }
 
     private void StepHeroBars()
     {
         bool isLive = _lastState == MicIndicatorState.Live && _orchestrator.Config.MicEnabled;
-        var brandBrush = (WpfBrush)FindResource("BrushBrand");
-        var secBrush = (WpfBrush)FindResource("BrushSecondaryAccent");
+        var redBrush = (WpfBrush)FindResource("BrushCrimson");
+        var coralBrush = (WpfBrush)FindResource("BrushCoral");
         var dimBrush = (WpfBrush)FindResource("BrushHairline");
 
         for (int i = 0; i < _heroBars.Length; i++)
@@ -428,8 +704,8 @@ public partial class MainWindow : Window
             double cur = _barDisplay[i];
             cur += (target - cur) * (target > cur ? 0.34 : 0.16);
             _barDisplay[i] = cur;
-            _heroBars[i].Height = Math.Max(4, cur * 40.0);
-            _heroBars[i].Fill = !isLive ? dimBrush : (cur > 0.55 ? brandBrush : secBrush);
+            _heroBars[i].Height = Math.Max(4, cur * 42.0);
+            _heroBars[i].Fill = !isLive ? dimBrush : (cur > 0.52 ? redBrush : coralBrush);
         }
     }
 
@@ -554,8 +830,8 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 Win11MenuStatusText.Text = active
-                    ? "Active ✓ 'Send to BrokenPhone' appears directly on Windows 11's top-level right-click menu."
-                    : "Click Enable to add 'Send to BrokenPhone' directly to Windows 11's top-level right-click menu (Send To & Quick-Drop Dock are already active).";
+                    ? "Active ✓ 'Send to BrokenPhone' appears on Windows 11's top-level right-click menu."
+                    : "Enable to add 'Send to BrokenPhone' directly to Windows 11's top-level right-click menu.";
                 EnableWin11MenuBtn.Content = active ? "Active ✓" : "Enable";
                 EnableWin11MenuBtn.IsEnabled = !active;
             });
@@ -587,7 +863,7 @@ public partial class MainWindow : Window
 
         foreach (var item in items.Take(10))
         {
-            var row = new Border { Style = (Style)FindResource("MinimalWell"), Margin = new Thickness(0, 0, 0, 6) };
+            var row = new Border { Style = (Style)FindResource("MinimalWell"), Margin = new Thickness(0, 0, 0, 7) };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -604,7 +880,7 @@ public partial class MainWindow : Window
             left.Children.Add(new TextBlock
             {
                 Text = item.Preview,
-                FontSize = 12,
+                FontSize = 12.5,
                 Foreground = (WpfBrush)FindResource("BrushTextPrimary"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 2, 10, 0)
@@ -614,9 +890,9 @@ public partial class MainWindow : Window
 
             var copyBtn = new WpfButton
             {
-                Style = (Style)FindResource("QuietBtn"),
+                Style = (Style)FindResource("TintedBtn"),
                 Content = "Copy",
-                Padding = new Thickness(10, 4, 10, 4),
+                Padding = new Thickness(10, 4.5, 10, 4.5),
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -651,7 +927,7 @@ public partial class MainWindow : Window
             top.Children.Add(new TextBlock
             {
                 Text = $"{tr.Direction} · {tr.FileName}",
-                FontSize = 11.5,
+                FontSize = 12,
                 FontWeight = FontWeights.Medium,
                 Foreground = (WpfBrush)FindResource("BrushTextPrimary"),
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -661,7 +937,7 @@ public partial class MainWindow : Window
                 Text = $"{tr.Status} ({tr.ProgressPct:F0}%)",
                 FontFamily = (System.Windows.Media.FontFamily)FindResource("FontMono"),
                 FontSize = 10,
-                Foreground = (WpfBrush)FindResource("BrushBrand"),
+                Foreground = (WpfBrush)FindResource("BrushBrandLink"),
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Right
             });
             sp.Children.Add(top);
@@ -671,10 +947,10 @@ public partial class MainWindow : Window
                 Minimum = 0,
                 Maximum = 100,
                 Value = tr.ProgressPct,
-                Height = 4,
+                Height = 4.5,
                 Margin = new Thickness(0, 6, 0, 0),
                 Foreground = (WpfBrush)FindResource("BrushBrand"),
-                Background = (WpfBrush)FindResource("BrushHairline"),
+                Background = (WpfBrush)FindResource("BrushSegTrack"),
                 BorderThickness = new Thickness(0)
             };
             sp.Children.Add(pb);
@@ -687,12 +963,14 @@ public partial class MainWindow : Window
     {
         var batches = _fileEngine.GetRecentBatchesSnapshot();
         NoDropsHint.Visibility = batches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SidebarFilesBadge.Visibility = batches.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SidebarFilesBadgeText.Text = batches.Count > 9 ? "9+" : batches.Count.ToString();
         RecentDropsPanel.Children.Clear();
 
         foreach (var batch in batches.Take(8))
         {
             if (batch.Files.Count == 0) continue;
-            var card = new Border { Style = (Style)FindResource("MinimalWell"), Margin = new Thickness(0, 0, 0, 6) };
+            var card = new Border { Style = (Style)FindResource("MinimalWell"), Margin = new Thickness(0, 0, 0, 7) };
             var sp = new StackPanel();
 
             bool perm = batch.Files.All(f => f.IsSavedPermanently);
@@ -713,10 +991,10 @@ public partial class MainWindow : Window
                 FontFamily = (System.Windows.Media.FontFamily)FindResource("FontMono"),
                 FontSize = 10,
                 Foreground = (WpfBrush)FindResource("BrushTextSecondary"),
-                Margin = new Thickness(0, 2, 0, 7)
+                Margin = new Thickness(0, 2, 0, 8)
             });
 
-            var actions = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            var actions = new WrapPanel();
             var captured = batch;
 
             actions.Children.Add(MakeTinyBtn("Card", () => _dropCard.ShowBatch(captured)));
@@ -765,77 +1043,114 @@ public partial class MainWindow : Window
             Content = text,
             Padding = new Thickness(9, 4, 9, 4),
             FontSize = 10.5,
-            Margin = new Thickness(0, 0, 5, 0)
+            Margin = new Thickness(0, 0, 5, 4)
         };
         btn.Click += (_, _) => onClick();
         return btn;
     }
 
     // =========================================================================
-    //  APPEARANCE STUDIO (Themes, Fonts, Accent Swatches — Synced to Phone!)
+    //  APPEARANCE STUDIO (Miniature Visual Theme Cards + Circular Accent Dots)
     // =========================================================================
     private void BuildAppearanceControls()
     {
-        if (ThemePresetsGrid == null) return;
+        if (ThemePresetsGrid == null || AccentSwatchesPanel == null) return;
         var cfg = _orchestrator.Config;
 
         ThemePresetsGrid.Children.Clear();
         foreach (var preset in ThemeManager.Presets)
         {
-            bool selected = string.Equals(cfg.ThemeId, preset.Id, StringComparison.OrdinalIgnoreCase);
+            bool selected = string.Equals(cfg.ThemeId, preset.Id, StringComparison.OrdinalIgnoreCase)
+                         || (string.IsNullOrWhiteSpace(cfg.ThemeId) && preset.Id == "system");
+
             var btn = new WpfButton
             {
                 Cursor = System.Windows.Input.Cursors.Hand,
-                Margin = new Thickness(3),
-                HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 0, 8, 0),
                 Background = WpfBrushes.Transparent,
-                BorderThickness = new Thickness(0)
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                ToolTip = preset.Subtitle
             };
 
-            var card = new Border
+            var stack = new StackPanel();
+            var previewBorder = new Border
             {
+                Height = 52,
                 CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(11, 9, 11, 9),
-                Background = (WpfBrush)FindResource(selected ? "BrushBrandSoft" : "BrushWellRecessed"),
                 BorderBrush = (WpfBrush)FindResource(selected ? "BrushBrand" : "BrushHairline"),
-                BorderThickness = new Thickness(selected ? 1.5 : 1)
+                BorderThickness = new Thickness(selected ? 2.2 : 1),
+                ClipToBounds = true
             };
 
-            var sp = new StackPanel();
-            var top = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-            top.Children.Add(new System.Windows.Shapes.Ellipse
+            if (preset.IsAdaptiveSplit)
             {
-                Width = 10, Height = 10,
-                Fill = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(preset.BgHex)),
-                Stroke = (WpfBrush)FindResource("BrushHairline"),
-                StrokeThickness = 1,
-                Margin = new Thickness(0, 0, 4, 0)
-            });
-            top.Children.Add(new System.Windows.Shapes.Ellipse
+                var split = new Grid();
+                split.ColumnDefinitions.Add(new ColumnDefinition());
+                split.ColumnDefinitions.Add(new ColumnDefinition());
+                var left = new Border { Background = new SolidColorBrush(WpfColor.FromRgb(242, 242, 247)) };
+                var right = new Border { Background = new SolidColorBrush(WpfColor.FromRgb(20, 20, 24)) };
+                Grid.SetColumn(left, 0);
+                Grid.SetColumn(right, 1);
+                split.Children.Add(left);
+                split.Children.Add(right);
+                var pill = new Border
+                {
+                    Width = 24, Height = 9, CornerRadius = new CornerRadius(4.5),
+                    Background = new SolidColorBrush(WpfColor.FromRgb(0, 122, 255)),
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumnSpan(pill, 2);
+                split.Children.Add(pill);
+                previewBorder.Child = split;
+            }
+            else
             {
-                Width = 10, Height = 10,
-                Fill = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(preset.DefaultAccentHex)),
-                Margin = new Thickness(0, 0, 8, 0)
-            });
-            top.Children.Add(new TextBlock
+                var mini = new Grid
+                {
+                    Background = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(preset.BgHex))
+                };
+                mini.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+                mini.ColumnDefinitions.Add(new ColumnDefinition());
+                var miniSide = new Border
+                {
+                    Background = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(preset.SidebarHex))
+                };
+                Grid.SetColumn(miniSide, 0);
+                mini.Children.Add(miniSide);
+
+                var miniBody = new StackPanel { Margin = new Thickness(6, 7, 6, 6) };
+                miniBody.Children.Add(new Border
+                {
+                    Height = 14, CornerRadius = new CornerRadius(4),
+                    Background = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(preset.SurfaceHex)),
+                    Margin = new Thickness(0, 0, 0, 5)
+                });
+                miniBody.Children.Add(new Border
+                {
+                    Width = 26, Height = 7, CornerRadius = new CornerRadius(3.5),
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                    Background = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(preset.DefaultAccentHex))
+                });
+                Grid.SetColumn(miniBody, 1);
+                mini.Children.Add(miniBody);
+                previewBorder.Child = mini;
+            }
+
+            stack.Children.Add(previewBorder);
+            stack.Children.Add(new TextBlock
             {
-                Text = preset.Name,
-                FontSize = 12,
-                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium,
-                Foreground = (WpfBrush)FindResource("BrushTextPrimary")
-            });
-            sp.Children.Add(top);
-            sp.Children.Add(new TextBlock
-            {
-                Text = preset.Subtitle,
-                FontSize = 10,
-                Foreground = (WpfBrush)FindResource("BrushTextMuted"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 4, 0, 0)
+                Text = preset.ShortName,
+                FontSize = 11.5,
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = (WpfBrush)FindResource(selected ? "BrushBrandLink" : "BrushTextSecondary"),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(0, 5, 0, 0)
             });
 
-            card.Child = sp;
-            btn.Content = card;
+            btn.Content = stack;
+            btn.Template = MakeBareClickableTemplate();
             string tid = preset.Id;
             btn.Click += (_, _) =>
             {
@@ -845,58 +1160,57 @@ public partial class MainWindow : Window
             ThemePresetsGrid.Children.Add(btn);
         }
 
-        FontPresetsGrid.Children.Clear();
-        foreach (var fp in ThemeManager.Fonts)
-        {
-            bool selected = string.Equals(cfg.FontId, fp.Id, StringComparison.OrdinalIgnoreCase);
-            var btn = new WpfButton
-            {
-                Style = (Style)FindResource(selected ? "PrimaryBtn" : "QuietBtn"),
-                Content = fp.Name,
-                Margin = new Thickness(3),
-                Padding = new Thickness(8, 7, 8, 7),
-                FontSize = 11,
-                ToolTip = fp.Description
-            };
-            string fid = fp.Id;
-            btn.Click += (_, _) =>
-            {
-                _orchestrator.SetAppearance(_orchestrator.Config.ThemeId, fid, _orchestrator.Config.AccentHex);
-                _themeManager.ApplyFromConfig(_orchestrator.Config);
-            };
-            FontPresetsGrid.Children.Add(btn);
-        }
-
         AccentSwatchesPanel.Children.Clear();
         foreach (var (name, hex) in ThemeManager.AccentSwatches)
         {
             bool selected = string.Equals(cfg.AccentHex ?? "", hex, StringComparison.OrdinalIgnoreCase);
+            var dotColor = string.IsNullOrEmpty(hex)
+                ? WpfColor.FromRgb(0, 122, 255)
+                : (WpfColor)WpfColorConverter.ConvertFromString(hex);
+            var dotBrush = new SolidColorBrush(dotColor);
+
+            var ring = new Border
+            {
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(15),
+                BorderBrush = selected ? dotBrush : WpfBrushes.Transparent,
+                BorderThickness = new Thickness(selected ? 2 : 0),
+                Padding = new Thickness(3),
+                Margin = new Thickness(0, 0, 8, 6)
+            };
+
+            var inner = new Border
+            {
+                CornerRadius = new CornerRadius(12),
+                Background = dotBrush
+            };
+            if (selected)
+            {
+                inner.Child = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse("M4,10 L8,14 L16,5"),
+                    Stroke = WpfBrushes.White,
+                    StrokeThickness = 2.1,
+                    StrokeStartLineCap = PenLineCap.Round,
+                    StrokeEndLineCap = PenLineCap.Round,
+                    StrokeLineJoin = PenLineJoin.Round,
+                    Width = 11,
+                    Height = 11,
+                    Stretch = Stretch.Uniform,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+            }
+            ring.Child = inner;
+
             var btn = new WpfButton
             {
-                Style = (Style)FindResource("QuietBtn"),
-                Margin = new Thickness(0, 0, 6, 6),
-                Padding = new Thickness(9, 5, 9, 5),
-                BorderBrush = (WpfBrush)FindResource(selected ? "BrushBrand" : "BrushHairline"),
-                BorderThickness = new Thickness(selected ? 1.5 : 1)
+                Content = ring,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = name,
+                Template = MakeBareClickableTemplate()
             };
-            var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
-            if (!string.IsNullOrEmpty(hex))
-            {
-                row.Children.Add(new System.Windows.Shapes.Ellipse
-                {
-                    Width = 10, Height = 10,
-                    Fill = new SolidColorBrush((WpfColor)WpfColorConverter.ConvertFromString(hex)),
-                    Margin = new Thickness(0, 0, 6, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-            row.Children.Add(new TextBlock
-            {
-                Text = name,
-                FontSize = 11,
-                Foreground = (WpfBrush)FindResource("BrushTextPrimary")
-            });
-            btn.Content = row;
             string pickedHex = hex;
             btn.Click += (_, _) =>
             {
@@ -904,6 +1218,150 @@ public partial class MainWindow : Window
                 _themeManager.ApplyFromConfig(_orchestrator.Config);
             };
             AccentSwatchesPanel.Children.Add(btn);
+        }
+    }
+
+    private static ControlTemplate MakeBareClickableTemplate()
+    {
+        var tpl = new ControlTemplate(typeof(WpfButton));
+        var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+        tpl.VisualTree = cp;
+        return tpl;
+    }
+
+    // =========================================================================
+    //  PERSISTENT APPLE SLIDING SEGMENTED CONTROL (Gliding Thumb Physics!)
+    // =========================================================================
+    private sealed class SlidingSegmentedControl<T> where T : notnull
+    {
+        public Border Root { get; }
+        private readonly Grid _inner;
+        private readonly Border _thumb;
+        private readonly TranslateTransform _thumbTx;
+        private readonly List<(T Value, WpfButton Btn)> _items = new();
+        private readonly IEqualityComparer<T> _comparer;
+        private int _selectedIndex;
+
+        public SlidingSegmentedControl(
+            IReadOnlyList<(T Value, string Label)> options,
+            Action<T> onSelected,
+            IEqualityComparer<T>? comparer = null)
+        {
+            _comparer = comparer ?? EqualityComparer<T>.Default;
+
+            Root = new Border
+            {
+                Height = 34,
+                CornerRadius = new CornerRadius(9.5),
+                Padding = new Thickness(3)
+            };
+            Root.SetResourceReference(Border.BackgroundProperty, "BrushSegTrack");
+
+            _inner = new Grid();
+            _thumbTx = new TranslateTransform(0, 0);
+            _thumb = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                BorderThickness = new Thickness(0.8),
+                RenderTransform = _thumbTx,
+                Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Opacity = 0.16, Color = Colors.Black }
+            };
+            _thumb.SetResourceReference(Border.BackgroundProperty, "BrushSegThumb");
+            _thumb.SetResourceReference(Border.BorderBrushProperty, "BrushSegThumbBorder");
+            _inner.Children.Add(_thumb);
+
+            var row = new UniformGrid { Rows = 1, Columns = Math.Max(1, options.Count) };
+            for (int i = 0; i < options.Count; i++)
+            {
+                int idx = i;
+                T val = options[i].Value;
+                var btn = new WpfButton
+                {
+                    Content = options[i].Label,
+                    FontSize = 11.5,
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Background = WpfBrushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Template = MakeSegmentButtonTemplate()
+                };
+                btn.SetResourceReference(System.Windows.Controls.Control.FontFamilyProperty, "FontSans");
+                btn.Click += (_, _) =>
+                {
+                    SelectIndex(idx, animate: true);
+                    onSelected(val);
+                };
+                _items.Add((val, btn));
+                row.Children.Add(btn);
+            }
+
+            _inner.Children.Add(row);
+            _inner.SizeChanged += (_, _) => UpdateThumbGeometry(animate: false);
+            Root.Child = _inner;
+            ApplyLabelStyles();
+        }
+
+        public void SetSelected(T value, bool animate)
+        {
+            int idx = _items.FindIndex(x => _comparer.Equals(x.Value, value));
+            if (idx < 0) idx = 0;
+            SelectIndex(idx, animate);
+        }
+
+        private void SelectIndex(int index, bool animate)
+        {
+            _selectedIndex = Math.Clamp(index, 0, Math.Max(0, _items.Count - 1));
+            ApplyLabelStyles();
+            UpdateThumbGeometry(animate);
+        }
+
+        private void ApplyLabelStyles()
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                bool sel = i == _selectedIndex;
+                var btn = _items[i].Btn;
+                btn.FontWeight = sel ? FontWeights.SemiBold : FontWeights.Medium;
+                btn.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, sel ? "BrushTextPrimary" : "BrushTextSecondary");
+            }
+        }
+
+        private void UpdateThumbGeometry(bool animate)
+        {
+            if (_items.Count == 0 || _inner.ActualWidth <= 1) return;
+            double slotW = _inner.ActualWidth / _items.Count;
+            _thumb.Width = slotW;
+            double targetX = slotW * _selectedIndex;
+
+            if (animate)
+            {
+                var anim = new DoubleAnimation
+                {
+                    To = targetX,
+                    Duration = TimeSpan.FromMilliseconds(240),
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                };
+                _thumbTx.BeginAnimation(TranslateTransform.XProperty, anim);
+            }
+            else
+            {
+                _thumbTx.BeginAnimation(TranslateTransform.XProperty, null);
+                _thumbTx.X = targetX;
+            }
+        }
+
+        private static ControlTemplate MakeSegmentButtonTemplate()
+        {
+            var tpl = new ControlTemplate(typeof(WpfButton));
+            var bd = new FrameworkElementFactory(typeof(Border));
+            bd.SetValue(Border.BackgroundProperty, WpfBrushes.Transparent);
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(FrameworkElement.HorizontalAlignmentProperty, System.Windows.HorizontalAlignment.Center);
+            cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            bd.AppendChild(cp);
+            tpl.VisualTree = bd;
+            return tpl;
         }
     }
 
@@ -956,13 +1414,6 @@ public partial class MainWindow : Window
         SyncFeatureCheckboxesFromConfig();
     }
 
-    private void CaptureMode_Checked(object sender, RoutedEventArgs e)
-    {
-        if (_suppressUiEvents) return;
-        var mode = ModeAlwaysBtn.IsChecked == true ? MicCaptureMode.AlwaysActive : MicCaptureMode.AutoOnDemand;
-        _orchestrator.SetCaptureMode(mode);
-    }
-
     private void MuteBtn_Click(object sender, RoutedEventArgs e)
         => _orchestrator.SetPcMuted(!_orchestrator.PcMuted);
 
@@ -994,7 +1445,7 @@ public partial class MainWindow : Window
     private async void InstallVbCableBtn_Click(object sender, RoutedEventArgs e)
     {
         InstallVbCableBtn.IsEnabled = false;
-        VbCableBannerDetail.Text = "Downloading and installing VB-CABLE...";
+        VbCableBannerDetail.Text = "Downloading and installing VB-CABLE…";
         var (ok, msg) = await VirtualCableHelper.DownloadAndLaunchVbCableInstallerAsync();
         VbCableBannerDetail.Text = msg;
         InstallVbCableBtn.IsEnabled = true;
@@ -1091,8 +1542,8 @@ public partial class MainWindow : Window
     private async void EnableWin11MenuBtn_Click(object sender, RoutedEventArgs e)
     {
         EnableWin11MenuBtn.IsEnabled = false;
-        EnableWin11MenuBtn.Content = "Enabling...";
-        string dir = Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
+        EnableWin11MenuBtn.Content = "Enabling…";
+        string dir = System.IO.Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory) ?? AppContext.BaseDirectory;
         var (ok, msg) = await ShellIntegrationService.EnableWin11TopLevelMenuInteractiveAsync(dir);
         _toast(ok ? "Windows 11 Menu Ready" : "Shell Extension Notice", msg, !ok);
         RefreshWin11MenuStatus();
@@ -1114,7 +1565,7 @@ public partial class MainWindow : Window
 
     private async void SendClipboardFileBtn_Click(object sender, RoutedEventArgs e)
     {
-        string tmp = Path.Combine(_fileEngine.StagingRoot, "_clip_send");
+        string tmp = System.IO.Path.Combine(_fileEngine.StagingRoot, "_clip_send");
         var files = _clipBridge.ExtractSendableFilesFromClipboard(tmp);
         if (files.Count == 0)
         {
@@ -1173,107 +1624,19 @@ public partial class MainWindow : Window
         _edgePortal.ApplyConfigLayout();
     }
 
-    private void RebuildMinimalOptionPills()
-    {
-        if (ClipMaxMbPanel == null || StagingCleanHoursPanel == null || EdgeSidePanel == null || MicCodecPanel == null) return;
-        var c = _orchestrator.Config;
-
-        MicCodecPanel.Children.Clear();
-        foreach (var (code, lbl) in new[] { ("OPUS", "Opus 48k"), ("PCM16", "PCM16") })
-        {
-            string val = code;
-            bool sel = string.Equals(c.MicCodec, val, StringComparison.OrdinalIgnoreCase);
-            var btn = new WpfButton
-            {
-                Style = (Style)FindResource(sel ? "PrimaryBtn" : "QuietBtn"),
-                Content = lbl,
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 10.5,
-                Margin = new Thickness(4, 0, 0, 0)
-            };
-            btn.Click += (_, _) =>
-            {
-                _orchestrator.UpdateSyncedSettings(micCodec: val);
-                RebuildMinimalOptionPills();
-            };
-            MicCodecPanel.Children.Add(btn);
-        }
-
-        ClipMaxMbPanel.Children.Clear();
-        foreach (int mb in new[] { 5, 10, 15, 25 })
-        {
-            int val = mb;
-            bool sel = c.ClipMaxImageMb == val;
-            var btn = new WpfButton
-            {
-                Style = (Style)FindResource(sel ? "PrimaryBtn" : "QuietBtn"),
-                Content = $"{val}M",
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 10.5,
-                Margin = new Thickness(4, 0, 0, 0)
-            };
-            btn.Click += (_, _) =>
-            {
-                _orchestrator.UpdateSyncedSettings(clipMaxImageMb: val);
-                RebuildMinimalOptionPills();
-            };
-            ClipMaxMbPanel.Children.Add(btn);
-        }
-
-        StagingCleanHoursPanel.Children.Clear();
-        foreach (var (h, lbl) in new[] { (12, "12h"), (24, "24h"), (48, "48h"), (168, "7d") })
-        {
-            int val = h;
-            bool sel = c.StagingAutoCleanHours == val;
-            var btn = new WpfButton
-            {
-                Style = (Style)FindResource(sel ? "PrimaryBtn" : "QuietBtn"),
-                Content = lbl,
-                Padding = new Thickness(8, 4, 8, 4),
-                FontSize = 10.5,
-                Margin = new Thickness(4, 0, 0, 0)
-            };
-            btn.Click += (_, _) =>
-            {
-                _orchestrator.UpdateSyncedSettings(stagingAutoCleanHours: val);
-                RebuildMinimalOptionPills();
-            };
-            StagingCleanHoursPanel.Children.Add(btn);
-        }
-
-        EdgeSidePanel.Children.Clear();
-        foreach (var (isRight, lbl) in new[] { (true, "Right"), (false, "Left") })
-        {
-            bool side = isRight;
-            bool sel = c.EdgePortalRightSide == side;
-            var btn = new WpfButton
-            {
-                Style = (Style)FindResource(sel ? "PrimaryBtn" : "QuietBtn"),
-                Content = lbl,
-                Padding = new Thickness(11, 4, 11, 4),
-                FontSize = 10.5,
-                Margin = new Thickness(4, 0, 0, 0)
-            };
-            btn.Click += (_, _) =>
-            {
-                _orchestrator.Config.EdgePortalRightSide = side;
-                _orchestrator.Config.Save();
-                _edgePortal.ApplyConfigLayout();
-                RebuildMinimalOptionPills();
-            };
-            EdgeSidePanel.Children.Add(btn);
-        }
-    }
-
     private void SystemSettings_Changed(object sender, RoutedEventArgs e)
     {
         if (_suppressUiEvents) return;
         var c = _orchestrator.Config;
+        bool prevDock = c.DockNearTray;
         c.StartWithWindows = ChkStartWithWindows.IsChecked == true;
         c.StartMinimizedToTray = ChkStartMinimized.IsChecked == true;
+        c.CloseToTray = ChkCloseToTray.IsChecked == true;
         c.DockNearTray = ChkDockNearTray.IsChecked == true;
         c.Save();
         NativeMethods.SetStartWithWindows(c.StartWithWindows);
+        if (c.DockNearTray != prevDock)
+            PositionWindowForDisplay();
     }
 
     private void StartMenuShortcut_Changed(object sender, RoutedEventArgs e)

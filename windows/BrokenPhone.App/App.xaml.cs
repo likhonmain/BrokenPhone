@@ -39,6 +39,7 @@ public partial class App : System.Windows.Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        NativeMethods.SetProcessAppUserModelId();
 
         DispatcherUnhandledException += (_, args) =>
         {
@@ -84,20 +85,23 @@ public partial class App : System.Windows.Application
         StartWakeListener(_wakeCts.Token);
 
         var config = AppConfig.Load();
-        NativeMethods.SetStartWithWindows(config.StartWithWindows);
-        ShellIntegrationService.SetExplorerContextMenu(config.EnableContextMenuIntegration);
+        if (!AppConfig.IsPortableMode)
+        {
+            NativeMethods.SetStartWithWindows(config.StartWithWindows);
+            ShellIntegrationService.SetExplorerContextMenu(config.EnableContextMenuIntegration);
 
-        if (!config.StartMenuShortcutInitialized)
-        {
-            if (NativeMethods.EnsureStartMenuShortcutUpToDate(autoCreateIfFirstRun: true))
+            if (!config.StartMenuShortcutInitialized)
             {
-                config.StartMenuShortcutInitialized = true;
-                config.Save();
+                if (NativeMethods.EnsureStartMenuShortcutUpToDate(autoCreateIfFirstRun: true))
+                {
+                    config.StartMenuShortcutInitialized = true;
+                    config.Save();
+                }
             }
-        }
-        else
-        {
-            NativeMethods.EnsureStartMenuShortcutUpToDate(autoCreateIfFirstRun: false);
+            else
+            {
+                NativeMethods.EnsureStartMenuShortcutUpToDate(autoCreateIfFirstRun: false);
+            }
         }
 
         _ = Task.Run(BrokenPhone.App.MainWindow.PreloadQrAssembly);
@@ -151,7 +155,8 @@ public partial class App : System.Windows.Application
             _dropCard,
             _edgePortal,
             toast: (t, m, err) => _tray.ShowAlertToast(t, m, err),
-            quickBanner: (title, sub, state) => _hudWindow.ShowQuickBanner(title, sub, state));
+            quickBanner: (title, sub, state) => _hudWindow.ShowQuickBanner(title, sub, state),
+            exitApp: () => Dispatcher.BeginInvoke(ExitCleanly));
 
         // Wire incoming phone clipboard banner (only when enabled in settings)
         _clipBridge.RemoteClipApplied += msg =>
@@ -365,13 +370,13 @@ public partial class App : System.Windows.Application
     private void ShowDashboard()
     {
         if (_mainWindow == null) return;
-        _mainWindow.PositionWindowForDisplay();
+        _mainWindow.EnsureInitialPosition();
         _mainWindow.Show();
         if (_mainWindow.WindowState == WindowState.Minimized)
-            _mainWindow.WindowState = WindowState.Normal;
+            _mainWindow.WindowState = _orchestrator?.Config.WindowMaximized == true
+                ? WindowState.Maximized
+                : WindowState.Normal;
         _mainWindow.Activate();
-        _mainWindow.Topmost = true;
-        _mainWindow.Topmost = false;
         _mainWindow.Focus();
         if (_orchestrator != null)
             _mainWindow.UpdateFromSnapshot(_orchestrator.GetSnapshot());
