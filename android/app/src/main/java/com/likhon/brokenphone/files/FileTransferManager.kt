@@ -1,0 +1,768 @@
+package com.likhon.brokenphone.files
+
+import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.PowerManager
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
+import com.likhon.brokenphone.R
+import com.likhon.brokenphone.clipboard.ClipboardSyncManager
+import com.likhon.brokenphone.data.PrefsManager
+import com.likhon.brokenphone.protocol.BinaryChunkCodec
+import com.likhon.brokenphone.protocol.BmicPacket
+import com.likhon.brokenphone.protocol.ProtocolConstants
+import com.likhon.brokenphone.root.RootHelper
+import com.likhon.brokenphone.service.IncomingFileActionReceiver
+import com.likhon.brokenphone.transport.TransportKind
+import com.likhon.brokenphone.transport.TransportManager
+import com.likhon.brokenphone.ui.IncomingFileActivity
+import com.likhon.brokenphone.util.ToastHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+data class PendingIncomingFile(
+    val transferId: String,
+    val batchId: String,
+    val fileName: String,
+    val mimeType: String,
+    val fileSize: Long,
+    val stagedPath: String,
+    val receivedAtMs: Long = System.currentTimeMillis()
+)
+
+data class ActiveTransferInfo(
+    val transferId: String,
+    val direction: String, // "Phone → PC" | "PC → Phone"
+    val fileName: String,
+    val totalBytes: Long,
+    val transferredBytes: Long,
+    val status: String
+) {
+    val progressFraction: Float
+        get() = if (totalBytes <= 0L) 1f else (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+}
+
+/**
+ * Minimalist Anti-Clutter File Transfer Engine for Android:
+ * - Phone -> PC: Streams 1 or many URIs over dedicated parallel TCP File lane (48823)
+ *   carrying the user's chosen PC action (FLOATING_CARD | SAVE_DEFAULT | SAVE_AS | COPY_CLIPBOARD | OPEN_DIRECT)
+ * - PC -> Phone: Receives immediately into private hidden staging (cacheDir/staged_incoming)
+ *   so laptop gets instant "Delivered" even when phone is locked, and Downloads/ stays 0 files!
+ *   Then opens 1-tap Quick-Folder popup (if unlocked) + notification with Default / Choose / Share / Discard!
+ */
+class FileTransferManager(
+    private val context: Context,
+    private val prefs: PrefsManager,
+    private val transport: TransportManager
+) {
+    private data class IncomingSession(
+        val transferId: String,
+        val batchId: String,
+        val fileName: String,
+        val mimeType: String,
+        val fileSize: Long,
+        val expectedSha256: String,
+        val stagedFile: File,
+        val raf: RandomAccessFile,
+        var bytesWritten: Long = 0L
+    )
+
+    companion object {
+        const val CHANNEL_INCOMING_FILES = "brokenphone_files_channel"
+        private const val NOTIF_BASE_ID = 48900
+    }
+
+    private val sendExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "BrokenPhone-FileSend").apply { isDaemon = true }
+    }
+    private val stagingDir = File(context.cacheDir, "staged_incoming").apply { mkdirs() }
+    private val manifestFile = File(stagingDir, "inbox.json")
+    private val inFlight = ConcurrentHashMap<String, IncomingSession>()
+    private val activeMap = ConcurrentHashMap<String, ActiveTransferInfo>()
+
+    private val _pendingInbox = MutableStateFlow<List<PendingIncomingFile>>(emptyList())
+    val pendingInbox: StateFlow<List<PendingIncomingFile>> = _pendingInbox
+
+    private val _activeTransfers = MutableStateFlow<List<ActiveTransferInfo>>(emptyList())
+    val activeTransfers: StateFlow<List<ActiveTransferInfo>> = _activeTransfers
+
+    init {
+        ensureNotificationChannel()
+        loadPendingManifest()
+        cleanupExpiredInbox()
+    }
+
+    fun sendUrisToPc(
+        uris: List<Uri>,
+        action: String = ProtocolConstants.ACTION_FLOATING_CARD,
+        persistence: String = ProtocolConstants.PERSIST_TEMP,
+        onComplete: (ok: Boolean, message: String) -> Unit = { _, _ -> }
+    ) {
+        if (!prefs.masterEnabled || !prefs.filesEnabled) {
+            onComplete(false, "File Transfer is turned off.")
+            return
+        }
+        if (uris.isEmpty()) {
+            onComplete(false, "No files selected.")
+            return
+        }
+        if (!transport.isConnected) {
+            onComplete(false, "PC not connected.")
+            return
+        }
+
+        sendExecutor.execute {
+            val batchId = UUID.randomUUID().toString().replace("-", "").take(12)
+            val isBt = transport.currentTransport == TransportKind.BLUETOOTH
+            val chunkSize = if (isBt) 16 * 1024 else 64 * 1024
+            var sentCount = 0
+            var lastSentName = ""
+
+            for ((idx, uri) in uris.withIndex()) {
+                val meta = resolveUriMetadata(uri)
+                val transferId = UUID.randomUUID().toString().replace("-", "").take(12)
+                updateActive(
+                    ActiveTransferInfo(transferId, "Phone → PC", meta.name, meta.size, 0L, "Sending")
+                )
+
+                try {
+                    // Copy to temp file briefly so we get exact size & SHA-256 even for virtual content URIs
+                    val tempSend = File(context.cacheDir, "send_tmp_$transferId")
+                    var actualSize = 0L
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        FileOutputStream(tempSend).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var n: Int
+                            while (inp.read(buf).also { n = it } > 0) {
+                                out.write(buf, 0, n)
+                                digest.update(buf, 0, n)
+                                actualSize += n
+                            }
+                        }
+                    } ?: throw IllegalStateException("Cannot read selected file")
+
+                    val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                    val offer = JSONObject()
+                        .put("transferId", transferId)
+                        .put("batchId", batchId)
+                        .put("batchIndex", idx)
+                        .put("batchTotal", uris.size)
+                        .put("fileName", meta.name)
+                        .put("mimeType", meta.mime)
+                        .put("fileSize", actualSize)
+                        .put("sha256", shaHex)
+                        .put("action", action)
+                        .put("persistence", persistence)
+                        .put("originDeviceId", prefs.deviceId)
+
+                    if (!transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_OFFER, offer, transport.nextSequence()))) {
+                        tempSend.delete()
+                        removeActive(transferId)
+                        onComplete(false, "Failed sending ${meta.name} (connection lost)")
+                        return@execute
+                    }
+
+                    val buf = ByteArray(chunkSize)
+                    var offset = 0L
+                    FileInputStream(tempSend).use { fis ->
+                        var n: Int
+                        while (fis.read(buf).also { n = it } > 0) {
+                            val encoded = BinaryChunkCodec.encodeFileChunk(transferId, offset, buf, n)
+                            val pkt = BmicPacket(
+                                type = ProtocolConstants.TYPE_FILE_CHUNK,
+                                seq = transport.nextSequence(),
+                                payload = encoded
+                            )
+                            if (!transport.sendFilePacket(pkt)) {
+                                tempSend.delete()
+                                removeActive(transferId)
+                                onComplete(false, "Interrupted sending ${meta.name}")
+                                return@execute
+                            }
+                            offset += n
+                            updateActive(ActiveTransferInfo(transferId, "Phone → PC", meta.name, actualSize, offset, "Sending"))
+                        }
+                    }
+                    tempSend.delete()
+
+                    val comp = JSONObject()
+                        .put("transferId", transferId)
+                        .put("batchId", batchId)
+                        .put("sha256", shaHex)
+                        .put("ok", true)
+                    transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))
+                    updateActive(ActiveTransferInfo(transferId, "Phone → PC", meta.name, actualSize, actualSize, "Delivered"))
+                    lastSentName = meta.name
+                    sentCount++
+                } catch (t: Throwable) {
+                    Log.w("BrokenPhone", "Send URI failed: ${t.message}")
+                    removeActive(transferId)
+                    onComplete(false, "Error sending ${meta.name}: ${t.message}")
+                    return@execute
+                } finally {
+                    val tid = transferId
+                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeActive(tid) }, 3500L)
+                }
+            }
+
+            val summary = if (sentCount == 1) {
+                "Sent $lastSentName to PC ✓"
+            } else {
+                "Sent $sentCount files to PC ✓"
+            }
+            if (sentCount > 0) {
+                ToastHelper.showSyncToast(context, prefs, summary)
+            }
+            onComplete(sentCount > 0, summary)
+        }
+    }
+
+    fun handleIncomingPacket(pkt: BmicPacket) {
+        if (!prefs.masterEnabled || !prefs.filesEnabled) return
+
+        when (pkt.type) {
+            ProtocolConstants.TYPE_FILE_OFFER -> {
+                val j = pkt.payloadAsJson() ?: return
+                val transferId = j.optString("transferId", "")
+                val rawName = j.optString("fileName", "file")
+                if (transferId.isBlank()) return
+
+                try {
+                    val safeName = sanitizeFileName(rawName)
+                    val dir = File(stagingDir, sanitizeFileName(transferId)).apply { mkdirs() }
+                    val dest = File(dir, safeName)
+                    val raf = RandomAccessFile(dest, "rw")
+                    val sess = IncomingSession(
+                        transferId = transferId,
+                        batchId = j.optString("batchId", transferId),
+                        fileName = safeName,
+                        mimeType = j.optString("mimeType", "application/octet-stream"),
+                        fileSize = j.optLong("fileSize", 0L),
+                        expectedSha256 = j.optString("sha256", ""),
+                        stagedFile = dest,
+                        raf = raf
+                    )
+                    inFlight[transferId] = sess
+                    updateActive(ActiveTransferInfo(transferId, "PC → Phone", safeName, sess.fileSize, 0L, "Receiving"))
+                } catch (t: Throwable) {
+                    sendAck(transferId, "ERROR", t.message ?: "Offer failed")
+                }
+            }
+
+            ProtocolConstants.TYPE_FILE_CHUNK -> {
+                val decoded = BinaryChunkCodec.decodeFileChunk(pkt.payload) ?: return
+                val sess = inFlight[decoded.transferId] ?: return
+                try {
+                    synchronized(sess) {
+                        if (sess.raf.filePointer != decoded.offset) {
+                            sess.raf.seek(decoded.offset)
+                        }
+                        sess.raf.write(decoded.data)
+                        sess.bytesWritten += decoded.data.size
+                    }
+                    updateActive(ActiveTransferInfo(sess.transferId, "PC → Phone", sess.fileName, sess.fileSize, sess.bytesWritten, "Receiving"))
+                } catch (t: Throwable) {
+                    sendAck(sess.transferId, "ERROR", t.message ?: "Chunk write failed")
+                }
+            }
+
+            ProtocolConstants.TYPE_FILE_COMPLETE -> {
+                val j = pkt.payloadAsJson() ?: return
+                val transferId = j.optString("transferId", "")
+                val sess = inFlight.remove(transferId) ?: return
+                try {
+                    synchronized(sess) { sess.raf.close() }
+                    if (!j.optBoolean("ok", true)) {
+                        sess.stagedFile.parentFile?.deleteRecursively()
+                        removeActive(transferId)
+                        return
+                    }
+
+                    val expectedSha = j.optString("sha256", "").ifBlank { sess.expectedSha256 }
+                    if (expectedSha.isNotBlank()) {
+                        val actualSha = computeFileSha256(sess.stagedFile)
+                        if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                            sess.stagedFile.parentFile?.deleteRecursively()
+                            removeActive(transferId)
+                            sendAck(transferId, "ERROR", "Checksum mismatch")
+                            return
+                        }
+                    }
+
+                    val pending = PendingIncomingFile(
+                        transferId = sess.transferId,
+                        batchId = sess.batchId,
+                        fileName = sess.fileName,
+                        mimeType = sess.mimeType,
+                        fileSize = sess.stagedFile.length(),
+                        stagedPath = sess.stagedFile.absolutePath,
+                        receivedAtMs = System.currentTimeMillis()
+                    )
+                    addPendingItem(pending)
+                    removeActive(transferId)
+                    sendAck(transferId, "DELIVERED", "Ready in phone staging")
+                    ToastHelper.showSyncToast(context, prefs, "Received ${pending.fileName} from PC ✓")
+                    notifyAndPromptIncoming(pending)
+                } catch (t: Throwable) {
+                    runCatching { sess.raf.close() }
+                    removeActive(transferId)
+                    sendAck(transferId, "ERROR", t.message ?: "Finalize failed")
+                }
+            }
+
+            ProtocolConstants.TYPE_FILE_ACK -> {
+                val j = pkt.payloadAsJson() ?: return
+                val tid = j.optString("transferId", "")
+                val status = j.optString("status", "Delivered")
+                val cur = activeMap[tid] ?: return
+                updateActive(cur.copy(status = status))
+                if (status.equals("ERROR", ignoreCase = true)) {
+                    val detail = j.optString("detail", "Transfer failed on PC")
+                    ToastHelper.showSyncToast(context, prefs, "PC error: $detail", force = true)
+                }
+            }
+        }
+    }
+
+    fun getPendingById(transferId: String): PendingIncomingFile? =
+        _pendingInbox.value.firstOrNull { it.transferId == transferId }
+
+    /**
+     * Moves a staged file cleanly into /sdcard/<relativeFolder>/ (e.g., "Documents/BrokenPhone" or "Documents/Study").
+     * Uses direct File API when MANAGE_EXTERNAL_STORAGE (root 1-tap or granted) is available;
+     * falls back cleanly to MediaStore RELATIVE_PATH on non-root Android 10-16!
+     */
+    fun saveToRelativeFolder(transferId: String, relativeFolder: String): Pair<Boolean, String> {
+        val item = getPendingById(transferId) ?: return false to "File no longer in inbox"
+        val src = File(item.stagedPath)
+        if (!src.exists()) {
+            removePendingItem(transferId)
+            return false to "Staged file missing"
+        }
+
+        val cleanRel = relativeFolder.trim().trimStart('/').trimEnd('/').ifBlank { "Documents/BrokenPhone" }
+
+        // Path 1: Direct /sdcard/ atomic copy (instant, supports ANY custom folder!)
+        val canDirect = Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+        if (canDirect) {
+            try {
+                val targetDir = File(Environment.getExternalStorageDirectory(), cleanRel)
+                targetDir.mkdirs()
+                val dest = getUniqueFile(targetDir, item.fileName)
+                src.copyTo(dest, overwrite = false)
+                MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(item.mimeType), null)
+                removePendingAndDeleteStaged(transferId)
+                cancelNotification(transferId)
+                sendAck(transferId, "SAVED", "Saved to $cleanRel")
+                return true to "Saved to $cleanRel/${dest.name}"
+            } catch (t: Throwable) {
+                Log.w("BrokenPhone", "Direct save failed, falling back to MediaStore: ${t.message}")
+            }
+        }
+
+        // Path 2: Non-root Android 10-16 MediaStore RELATIVE_PATH fallback
+        return try {
+            val topBucket = when {
+                cleanRel.startsWith("Pictures", ignoreCase = true) -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                cleanRel.startsWith("Movies", ignoreCase = true) -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                else -> MediaStore.Files.getContentUri("external")
+            }
+            val safeRel = if (cleanRel.startsWith("Documents", true) ||
+                cleanRel.startsWith("Pictures", true) ||
+                cleanRel.startsWith("Movies", true) ||
+                cleanRel.startsWith("Music", true) ||
+                cleanRel.startsWith("Download", true)
+            ) cleanRel else "Documents/$cleanRel"
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, item.fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, item.mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "$safeRel/")
+                if (Build.VERSION.SDK_INT >= 29) put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(topBucket, values)
+                ?: return false to "Could not create file in $safeRel"
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(src).use { it.copyTo(out) }
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                context.contentResolver.update(uri, done, null, null)
+            }
+            removePendingAndDeleteStaged(transferId)
+            cancelNotification(transferId)
+            sendAck(transferId, "SAVED", "Saved to $safeRel")
+            true to "Saved to $safeRel"
+        } catch (t: Throwable) {
+            false to "Save failed: ${t.message}"
+        }
+    }
+
+    /** Saves into any folder picked via Android's ACTION_OPEN_DOCUMENT_TREE SAF picker. */
+    fun saveToSafTreeUri(transferId: String, treeUri: Uri): Pair<Boolean, String> {
+        val item = getPendingById(transferId) ?: return false to "File no longer in inbox"
+        val src = File(item.stagedPath)
+        if (!src.exists()) return false to "Staged file missing"
+
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val createdUri = DocumentsContract.createDocument(context.contentResolver, parentUri, item.mimeType, item.fileName)
+                ?: return false to "Could not create document in chosen folder"
+            context.contentResolver.openOutputStream(createdUri)?.use { out ->
+                FileInputStream(src).use { it.copyTo(out) }
+            }
+            removePendingAndDeleteStaged(transferId)
+            cancelNotification(transferId)
+            sendAck(transferId, "SAVED", "Saved to chosen folder")
+            true to "Saved ${item.fileName} to chosen folder"
+        } catch (t: Throwable) {
+            false to "Folder save failed: ${t.message}"
+        }
+    }
+
+    /** Opens Android Share Sheet directly via FileProvider so user forwards without permanently saving! */
+    fun shareDirectly(callerContext: Context, transferId: String): Boolean {
+        val item = getPendingById(transferId) ?: return false
+        val src = File(item.stagedPath)
+        if (!src.exists()) return false
+        return try {
+            val uri = FileProvider.getUriForFile(context, ClipboardSyncManager.FILE_PROVIDER_AUTHORITY, src)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = item.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share ${item.fileName}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            callerContext.startActivity(chooser)
+            cancelNotification(transferId)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Opens file temporarily via FileProvider viewer (no permanent save!). */
+    fun openTemp(callerContext: Context, transferId: String): Boolean {
+        val item = getPendingById(transferId) ?: return false
+        val src = File(item.stagedPath)
+        if (!src.exists()) return false
+        return try {
+            val uri = FileProvider.getUriForFile(context, ClipboardSyncManager.FILE_PROVIDER_AUTHORITY, src)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, item.mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            callerContext.startActivity(viewIntent)
+            cancelNotification(transferId)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Installs a staged APK via root (or system installer fallback) and wipes the APK file immediately after! */
+    fun installApkAndDelete(callerContext: Context, transferId: String, onResult: (Boolean, String) -> Unit) {
+        val item = getPendingById(transferId)
+        if (item == null) {
+            onResult(false, "APK not found")
+            return
+        }
+        val src = File(item.stagedPath)
+        if (!src.exists()) {
+            onResult(false, "Staged APK missing")
+            return
+        }
+
+        sendExecutor.execute {
+            if (prefs.rootDetectedCached || RootHelper.isRootAvailable()) {
+                val r = RootHelper.installApkWithRoot(src.absolutePath)
+                if (r.ok && r.output.contains("Success", ignoreCase = true)) {
+                    removePendingAndDeleteStaged(transferId)
+                    cancelNotification(transferId)
+                    onResult(true, "Installed ${item.fileName} & deleted APK cleanly!")
+                    return@execute
+                }
+            }
+            // Fallback to Android package installer UI
+            val opened = openTemp(callerContext, transferId)
+            onResult(opened, if (opened) "Opened Android installer" else "Could not launch APK installer")
+        }
+    }
+
+    fun discard(transferId: String) {
+        removePendingAndDeleteStaged(transferId)
+        cancelNotification(transferId)
+    }
+
+    fun cleanupExpiredInbox() {
+        val maxAgeMs = prefs.inboxAutoCleanHours * 3600_000L
+        val now = System.currentTimeMillis()
+        val kept = mutableListOf<PendingIncomingFile>()
+        for (item in _pendingInbox.value) {
+            val f = File(item.stagedPath)
+            if (!f.exists() || (now - item.receivedAtMs) > maxAgeMs) {
+                runCatching { f.parentFile?.deleteRecursively() }
+            } else {
+                kept.add(item)
+            }
+        }
+        if (kept.size != _pendingInbox.value.size) {
+            _pendingInbox.value = kept
+            savePendingManifest()
+        }
+    }
+
+    private fun notifyAndPromptIncoming(item: PendingIncomingFile) {
+        postIncomingNotification(item)
+
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val unlocked = (pm?.isInteractive == true) && (km?.isKeyguardLocked != true)
+
+        if (unlocked && prefs.autoShowIncomingSaveSheet) {
+            try {
+                val i = Intent(context, IncomingFileActivity::class.java).apply {
+                    putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                context.startActivity(i)
+            } catch (t: Throwable) {
+                Log.d("BrokenPhone", "Popup deferred to notification: ${t.message}")
+            }
+        }
+    }
+
+    private fun postIncomingNotification(item: PendingIncomingFile) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val reqBase = (item.transferId.hashCode() and 0x0FFF) * 10
+
+        val openSheetIntent = Intent(context, IncomingFileActivity::class.java).apply {
+            putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val openSheetPi = PendingIntent.getActivity(
+            context, reqBase, openSheetIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val defaultPi = PendingIntent.getBroadcast(
+            context, reqBase + 1,
+            Intent(context, IncomingFileActionReceiver::class.java).apply {
+                action = IncomingFileActionReceiver.ACTION_SAVE_DEFAULT
+                putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val sharePi = PendingIntent.getBroadcast(
+            context, reqBase + 2,
+            Intent(context, IncomingFileActionReceiver::class.java).apply {
+                action = IncomingFileActionReceiver.ACTION_SHARE
+                putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val discardPi = PendingIntent.getBroadcast(
+            context, reqBase + 3,
+            Intent(context, IncomingFileActionReceiver::class.java).apply {
+                action = IncomingFileActionReceiver.ACTION_DISCARD
+                putExtra(IncomingFileActivity.EXTRA_TRANSFER_ID, item.transferId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(context, CHANNEL_INCOMING_FILES)
+            .setSmallIcon(R.drawable.ic_stat_brokenphone)
+            .setContentTitle("From PC · ${item.fileName}")
+            .setContentText("${formatBytes(item.fileSize)} · Waiting cleanly (not in Downloads)")
+            .setContentIntent(openSheetPi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .addAction(0, "Save Default", defaultPi)
+            .addAction(0, "Choose Folder", openSheetPi)
+            .addAction(0, "Share", sharePi)
+            .addAction(0, "Discard", discardPi)
+            .build()
+
+        nm.notify(notifIdFor(item.transferId), notif)
+    }
+
+    private fun cancelNotification(transferId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(notifIdFor(transferId))
+    }
+
+    private fun notifIdFor(transferId: String): Int = NOTIF_BASE_ID + (transferId.hashCode() and 0x3FFF)
+
+    private fun ensureNotificationChannel() {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(CHANNEL_INCOMING_FILES, "Incoming Files from PC", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Minimalist save & share prompts for files sent from your Windows PC"
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun addPendingItem(item: PendingIncomingFile) {
+        val cur = _pendingInbox.value.toMutableList()
+        cur.removeAll { it.transferId == item.transferId }
+        cur.add(0, item)
+        _pendingInbox.value = cur
+        savePendingManifest()
+    }
+
+    private fun removePendingItem(transferId: String) {
+        _pendingInbox.value = _pendingInbox.value.filterNot { it.transferId == transferId }
+        savePendingManifest()
+    }
+
+    private fun removePendingAndDeleteStaged(transferId: String) {
+        val item = getPendingById(transferId)
+        removePendingItem(transferId)
+        if (item != null) {
+            runCatching { File(item.stagedPath).parentFile?.deleteRecursively() }
+        }
+    }
+
+    private fun savePendingManifest() {
+        try {
+            val arr = JSONArray()
+            for (p in _pendingInbox.value) {
+                arr.put(
+                    JSONObject()
+                        .put("transferId", p.transferId)
+                        .put("batchId", p.batchId)
+                        .put("fileName", p.fileName)
+                        .put("mimeType", p.mimeType)
+                        .put("fileSize", p.fileSize)
+                        .put("stagedPath", p.stagedPath)
+                        .put("receivedAtMs", p.receivedAtMs)
+                )
+            }
+            manifestFile.writeText(arr.toString())
+        } catch (_: Throwable) {}
+    }
+
+    private fun loadPendingManifest() {
+        try {
+            if (!manifestFile.exists()) return
+            val arr = JSONArray(manifestFile.readText())
+            val list = mutableListOf<PendingIncomingFile>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val path = o.optString("stagedPath", "")
+                if (path.isNotBlank() && File(path).exists()) {
+                    list.add(
+                        PendingIncomingFile(
+                            transferId = o.optString("transferId"),
+                            batchId = o.optString("batchId"),
+                            fileName = o.optString("fileName"),
+                            mimeType = o.optString("mimeType", "application/octet-stream"),
+                            fileSize = o.optLong("fileSize", 0L),
+                            stagedPath = path,
+                            receivedAtMs = o.optLong("receivedAtMs", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+            _pendingInbox.value = list
+        } catch (_: Throwable) {}
+    }
+
+    private fun updateActive(info: ActiveTransferInfo) {
+        activeMap[info.transferId] = info
+        _activeTransfers.value = activeMap.values.toList()
+    }
+
+    private fun removeActive(transferId: String) {
+        activeMap.remove(transferId)
+        _activeTransfers.value = activeMap.values.toList()
+    }
+
+    private fun sendAck(transferId: String, status: String, detail: String) {
+        val j = JSONObject()
+            .put("transferId", transferId)
+            .put("status", status)
+            .put("detail", detail)
+        transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_ACK, j, transport.nextSequence()))
+    }
+
+    private data class UriMeta(val name: String, val mime: String, val size: Long)
+
+    private fun resolveUriMetadata(uri: Uri): UriMeta {
+        var name = "file"
+        var size = 0L
+        try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) name = c.getString(nameIdx) ?: name
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx)
+                }
+            }
+        } catch (_: Throwable) {}
+        val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+        return UriMeta(sanitizeFileName(name), mime, size)
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { fis ->
+            val buf = ByteArray(64 * 1024)
+            var n: Int
+            while (fis.read(buf).also { n = it } > 0) md.update(buf, 0, n)
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
+        return base.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
+    }
+
+    private fun getUniqueFile(dir: File, name: String): File {
+        var f = File(dir, name)
+        if (!f.exists()) return f
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        for (i in 1..9999) {
+            f = File(dir, "$stem ($i)$ext")
+            if (!f.exists()) return f
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
+    private fun formatBytes(b: Long): String = when {
+        b < 1024 -> "$b B"
+        b < 1024 * 1024 -> String.format("%.1f KB", b / 1024.0)
+        else -> String.format("%.2f MB", b / (1024.0 * 1024.0))
+    }
+}

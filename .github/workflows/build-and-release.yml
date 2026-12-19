@@ -1,0 +1,208 @@
+name: Build & Release BrokenPhone
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (e.g. v1.0.4) to publish a GitHub Release manually'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Test Windows App (.NET 8)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Native Windows 11 Shell Extension (Optional)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & "windows/BrokenPhone.ShellExt/build-shellext.ps1"
+
+      - name: Restore & Build Solution (Release)
+        run: dotnet build windows/BrokenPhone.sln -c Release
+
+      - name: Run Automated Test Suite
+        run: dotnet test windows/BrokenPhone.Tests/BrokenPhone.Tests.csproj -c Release --no-build --logger "console;verbosity=normal"
+
+      - name: Publish Standalone Single-File BrokenPhone.exe (Self-Contained win-x64)
+        run: |
+          dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o release-win-standalone
+
+      - name: Publish Slim Portable Package (Framework-Dependent win-x64)
+        run: |
+          dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o release-win-portable
+
+      - name: Publish Self-Contained App Payload for Windows Installer
+        run: |
+          dotnet publish windows/BrokenPhone.App/BrokenPhone.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=false `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o release-win-setup-app
+
+      - name: Build Windows Setup Installer (BrokenPhone-Windows-x64-Setup.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path windows/BrokenPhone.Setup/Payload | Out-Null
+          Compress-Archive -Path "release-win-setup-app/*" -DestinationPath "windows/BrokenPhone.Setup/Payload/BrokenPhone.zip" -CompressionLevel Optimal -Force
+          dotnet publish windows/BrokenPhone.Setup/BrokenPhone.Setup.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o release-win-setup
+
+      - name: Stage Windows Release Assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Copy-Item "release-win-setup/BrokenPhone-Setup.exe" "dist-windows/BrokenPhone-Windows-x64-Setup.exe"
+          Copy-Item "release-win-standalone/BrokenPhone.exe" "dist-windows/BrokenPhone-Windows-x64-Standalone.exe"
+          Compress-Archive -Path "release-win-portable/*" -DestinationPath "dist-windows/BrokenPhone-Windows-x64-Portable.zip" -Force
+          Get-ChildItem dist-windows | Format-Table Name, Length
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: brokenphone-windows
+          path: dist-windows/*
+
+  build-android:
+    name: Build Android APK + Embedded LSPosed Module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+
+      - name: Setup Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Build Android Release & Debug APKs
+        working-directory: android
+        run: gradle assembleRelease assembleDebug --no-daemon
+
+      - name: Stage Android Release Assets
+        run: |
+          mkdir -p dist-android
+          cp android/app/build/outputs/apk/release/app-release.apk dist-android/BrokenPhone-Android.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist-android/BrokenPhone-Android-debug.apk
+          ls -lh dist-android
+
+      - name: Upload Android Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: brokenphone-android
+          path: dist-android/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [ build-windows, build-android ]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: brokenphone-windows
+          path: release-assets
+
+      - name: Download Android Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: brokenphone-android
+          path: release-assets
+
+      - name: Rename Versioned Assets & Generate SHA256SUMS
+        shell: bash
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          cd release-assets
+          mv BrokenPhone-Android.apk "BrokenPhone-Android-${TAG}.apk"
+          rm -f BrokenPhone-Android-debug.apk
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: BrokenPhone ${{ env.RELEASE_TAG }}
+          overwrite_files: false
+          generate_release_notes: true
+          body: |
+            ## BrokenPhone ${{ env.RELEASE_TAG }}
+
+            All-in-one **Phone ↔ Windows Bridge** uniting **On-Demand Wireless Microphone** (100% `BrokenMic` parity), **Two-Way Clipboard Sync** (text, links & images + LSPosed background bypass), and **Clutter-Free Hybrid File Transfer** (Floating Drop Card, `Ctrl+Alt+V` Smart Paste, Win11 Top-Level Right-Click Menu, Quick-Drop Edge Dock, and 1-Tap Android Quick-Folder Inbox) on top of a 4-tier auto-switching transport mesh (**USB ADB → LAN Wi-Fi → Tailscale → Bluetooth RFCOMM**).
+
+            ### Downloads
+            - **`BrokenPhone-Windows-x64-Setup.exe`** — **Recommended** Windows 11/10 x64 installer (no .NET runtime required; installs cleanly to `%LOCALAPPDATA%\Programs\BrokenPhone`, creates Desktop + Start Menu + `SendTo` shortcuts, configures Explorer context menu, enables silent tray auto-start, and adds a clean uninstaller).
+            - **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** — Android 10–16 app + embedded Vector/LSPosed module + offline QR scanner in a single APK.
+            - **`SHA256SUMS.txt`** — SHA-256 verification checksums.
+
+            ### First-Time Setup
+            1. Run **`BrokenPhone-Windows-x64-Setup.exe`** on Windows (optional: click **Enable** under `Files` settings to register the native Windows 11 top-level right-click menu; click **Install** under `Mic` for VB-CABLE virtual microphone routing).
+            2. Install **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** on your Android phone and tap **Scan QR** in the `Core` tab to pair instantly.
+            3. **Root/LSPosed users:** Enable **BrokenPhone** in Vector/LSPosed for **System Framework (`android`)** and tap **Apply 1-Tap KernelSU Optimizations** in Settings for background clipboard sync, Doze immunity, and pre-emptive mic yield.
+            4. Flip the **Master Switch** ON — your phone and PC stay connected seamlessly over Wi-Fi, Tailscale, USB, or Bluetooth!
+          files: |
+            release-assets/BrokenPhone-Windows-x64-Setup.exe
+            release-assets/BrokenPhone-Windows-x64-Standalone.exe
+            release-assets/BrokenPhone-Windows-x64-Portable.zip
+            release-assets/BrokenPhone-Android-*.apk
+            release-assets/SHA256SUMS.txt

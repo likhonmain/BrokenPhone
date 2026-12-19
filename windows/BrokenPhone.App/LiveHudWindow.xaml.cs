@@ -1,0 +1,241 @@
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using BrokenPhone.Core.Protocol;
+using BrokenPhone.Core.Transports;
+using WpfBrush = System.Windows.Media.Brush;
+using WpfColor = System.Windows.Media.Color;
+using WpfRect = System.Windows.Shapes.Rectangle;
+
+namespace BrokenPhone.App;
+
+public partial class LiveHudWindow : Window
+{
+    private readonly TransportOrchestrator _orchestrator;
+    private readonly WpfRect[] _bars = new WpfRect[12];
+    private readonly double[] _barDisplay = new double[12];
+    private readonly double[] _barTarget = new double[12];
+    private readonly DispatcherTimer _animTimer;
+
+    private DateTime _quickBannerUntilUtc = DateTime.MinValue;
+    private MicIndicatorState _lastState = MicIndicatorState.Standby;
+
+    private static readonly WpfBrush LimeBrush = new SolidColorBrush(WpfColor.FromRgb(163, 255, 60));    // Neon Bio-Lime (#A3FF3C)
+    private static readonly WpfBrush TealBrush = new SolidColorBrush(WpfColor.FromRgb(45, 212, 191));    // Bio-Teal (#2DD4BF)
+    private static readonly WpfBrush AmberBrush = new SolidColorBrush(WpfColor.FromRgb(245, 158, 11));
+    private static readonly WpfBrush CrimsonBrush = new SolidColorBrush(WpfColor.FromRgb(239, 68, 68));
+    private static readonly WpfBrush MutedBrush = new SolidColorBrush(WpfColor.FromRgb(106, 132, 127));
+    private static readonly WpfBrush DimBarBrush = new SolidColorBrush(WpfColor.FromArgb(40, 232, 255, 246));
+
+    public LiveHudWindow(TransportOrchestrator orchestrator)
+    {
+        InitializeComponent();
+        _orchestrator = orchestrator;
+
+        for (int i = 0; i < _bars.Length; i++)
+        {
+            var r = new WpfRect
+            {
+                Width = 3,
+                Height = 4,
+                RadiusX = 1.5,
+                RadiusY = 1.5,
+                Fill = DimBarBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(1.2, 0, 1.2, 0)
+            };
+            _bars[i] = r;
+            _barDisplay[i] = 0.12;
+            _barTarget[i] = 0.12;
+            BarsPanel.Children.Add(r);
+        }
+
+        _animTimer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(16)
+        };
+        _animTimer.Tick += (_, _) => StepBars();
+
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible) _animTimer.Start();
+            else _animTimer.Stop();
+        };
+
+        Loaded += (_, _) =>
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            int ex = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
+            NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE,
+                ex | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
+
+            if (_orchestrator.Config.HudLeft is double savedLeft && !double.IsNaN(savedLeft) &&
+                _orchestrator.Config.HudTop is double savedTop && !double.IsNaN(savedTop))
+            {
+                double minX = SystemParameters.VirtualScreenLeft;
+                double maxX = SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth - Width;
+                double minY = SystemParameters.VirtualScreenTop;
+                double maxY = SystemParameters.VirtualScreenTop + SystemParameters.VirtualScreenHeight - Height;
+                Left = Math.Clamp(savedLeft, minX, Math.Max(minX, maxX));
+                Top = Math.Clamp(savedTop, minY, Math.Max(minY, maxY));
+            }
+            else
+            {
+                var wa = SystemParameters.WorkArea;
+                Left = wa.Right - Width - 18;
+                Top = wa.Top + 16;
+            }
+        };
+    }
+
+    /// <summary>
+    /// Temporarily shows the frosted glass HUD pill as a crisp 1.8s confirmation banner
+    /// whenever the user toggles Ctrl+Alt+P (Power) or Ctrl+Alt+M (Mute).
+    /// </summary>
+    public void ShowQuickBanner(string title, string subtitle, MicIndicatorState state, int durationMs = 1800)
+    {
+        _quickBannerUntilUtc = DateTime.UtcNow.AddMilliseconds(durationMs);
+        _lastState = state;
+        ApplyVisualTone(state);
+        TitleText.Text = title;
+        SubText.Text = subtitle;
+        for (int i = 0; i < _barTarget.Length; i++)
+            _barTarget[i] = state == MicIndicatorState.Live ? 0.35 + (i % 3) * 0.2 : 0.12;
+        if (!IsVisible) Show();
+    }
+
+    public void Update(LiveTelemetrySnapshot snap)
+    {
+        bool inBanner = DateTime.UtcNow < _quickBannerUntilUtc;
+        if (inBanner) return;
+
+        bool shouldShow = _orchestrator.Config.EnableFloatingHud && snap.MasterEnabled &&
+            (snap.IndicatorState == MicIndicatorState.Live
+             || snap.IndicatorState == MicIndicatorState.Error
+             || (snap.IndicatorState == MicIndicatorState.PausedYielded && snap.PcMicRequested)
+             || (snap.IndicatorState == MicIndicatorState.Muted && snap.PcMicRequested));
+
+        if (!shouldShow)
+        {
+            if (IsVisible) Hide();
+            return;
+        }
+
+        if (!IsVisible) Show();
+        _lastState = snap.IndicatorState;
+        ApplyVisualTone(snap.IndicatorState);
+
+        switch (snap.IndicatorState)
+        {
+            case MicIndicatorState.Live:
+                TitleText.Text = string.IsNullOrWhiteSpace(snap.ActivePhoneName)
+                    ? "BrokenPhone LIVE"
+                    : $"LIVE · {snap.ActivePhoneName}";
+                string t = ProtocolConstants.TransportShortName(snap.ActiveTransport);
+                string app = string.IsNullOrWhiteSpace(snap.ActiveWindowsApp) ? "Always On" : snap.ActiveWindowsApp;
+                SubText.Text = $"{t} · {snap.RttMs:F0}ms · {app}";
+                break;
+
+            case MicIndicatorState.PausedYielded:
+                TitleText.Text = "Paused · Phone Busy";
+                SubText.Text = snap.StatusText;
+                break;
+
+            case MicIndicatorState.Muted:
+                TitleText.Text = "BrokenPhone MUTED";
+                SubText.Text = "Press Ctrl+Alt+M to unmute";
+                break;
+
+            case MicIndicatorState.Error:
+                TitleText.Text = "BrokenPhone Alert";
+                SubText.Text = string.IsNullOrWhiteSpace(snap.ErrorText) ? snap.StatusText : snap.ErrorText;
+                break;
+        }
+
+        var src = snap.SpectrumBars;
+        bool isLive = snap.IndicatorState == MicIndicatorState.Live;
+        for (int i = 0; i < _barTarget.Length; i++)
+        {
+            if (!isLive || src.Length == 0)
+            {
+                _barTarget[i] = 0.12;
+            }
+            else
+            {
+                int idx = Math.Min(src.Length - 1, (int)((double)i / _barTarget.Length * src.Length));
+                _barTarget[i] = Math.Clamp(0.14 + src[idx] * 0.95, 0.12, 1.0);
+            }
+        }
+    }
+
+    private void ApplyVisualTone(MicIndicatorState state)
+    {
+        WpfBrush dot = state switch
+        {
+            MicIndicatorState.Live => LimeBrush,
+            MicIndicatorState.Standby => TealBrush,
+            MicIndicatorState.PausedYielded or MicIndicatorState.Muted => AmberBrush,
+            MicIndicatorState.Error => CrimsonBrush,
+            _ => MutedBrush
+        };
+        StatusDot.Fill = dot;
+        PulseRing.Fill = dot;
+        PulseRing.Opacity = state == MicIndicatorState.Live ? 0.35 : 0.0;
+
+        PillBorder.BorderBrush = state switch
+        {
+            MicIndicatorState.Live => new SolidColorBrush(WpfColor.FromArgb(130, 163, 255, 60)),
+            MicIndicatorState.Standby => new SolidColorBrush(WpfColor.FromArgb(120, 45, 212, 191)),
+            MicIndicatorState.PausedYielded or MicIndicatorState.Muted => new SolidColorBrush(WpfColor.FromArgb(140, 245, 158, 11)),
+            MicIndicatorState.Error => new SolidColorBrush(WpfColor.FromArgb(180, 239, 68, 68)),
+            _ => new SolidColorBrush(WpfColor.FromArgb(65, 232, 255, 246))
+        };
+
+        MuteBtn.Background = state == MicIndicatorState.Muted
+            ? new SolidColorBrush(WpfColor.FromArgb(65, 245, 158, 11))
+            : new SolidColorBrush(WpfColor.FromArgb(26, 232, 255, 246));
+    }
+
+    private void StepBars()
+    {
+        bool isLive = _lastState == MicIndicatorState.Live;
+        for (int i = 0; i < _bars.Length; i++)
+        {
+            double target = _barTarget[i];
+            double cur = _barDisplay[i];
+            cur += (target - cur) * (target > cur ? 0.35 : 0.16);
+            _barDisplay[i] = cur;
+
+            _bars[i].Height = Math.Max(3, cur * 20.0);
+            _bars[i].Fill = !isLive ? DimBarBrush : (cur > 0.55 ? LimeBrush : TealBrush);
+        }
+    }
+
+    private void Root_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep)
+        {
+            DependencyObject? cur = dep;
+            while (cur != null)
+            {
+                if (cur is System.Windows.Controls.Button) return;
+                cur = VisualTreeHelper.GetParent(cur);
+            }
+        }
+        try
+        {
+            DragMove();
+            _orchestrator.Config.HudLeft = Left;
+            _orchestrator.Config.HudTop = Top;
+            _orchestrator.Config.Save();
+        }
+        catch { }
+    }
+
+    private void MuteBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _orchestrator.SetPcMuted(!_orchestrator.PcMuted);
+    }
+}

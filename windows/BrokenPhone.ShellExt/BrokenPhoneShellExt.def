@@ -1,0 +1,4 @@
+LIBRARY "BrokenPhone.ShellExt.dll"
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllGetClassObject PRIVATE

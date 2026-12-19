@@ -1,0 +1,176 @@
+<Window x:Class="BrokenPhone.Setup.SetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="BrokenPhone Setup"
+        Icon="Assets/BrokenPhone.ico"
+        Width="540"
+        Height="560"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ResizeMode="NoResize"
+        Background="Transparent"
+        WindowStartupLocation="CenterScreen"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True">
+
+    <Border Margin="14" CornerRadius="20" Background="#F0070D11"
+            BorderBrush="{StaticResource BrushSpecularBorder}" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="26" ShadowDepth="6" Opacity="0.68" Color="#000000"/>
+        </Border.Effect>
+
+        <Grid ClipToBounds="True">
+            <!-- Overhead Neon Bio-Lime Ambient Glow -->
+            <Border VerticalAlignment="Top" Height="220" CornerRadius="20,20,0,0" IsHitTestVisible="False">
+                <Border.Background>
+                    <RadialGradientBrush Center="0.82,0.0" GradientOrigin="0.82,0.0" RadiusX="0.85" RadiusY="0.95">
+                        <GradientStop Color="#2EA3FF3C" Offset="0.0"/>
+                        <GradientStop Color="#142DD4BF" Offset="0.48"/>
+                        <GradientStop Color="#00070D11" Offset="1.0"/>
+                    </RadialGradientBrush>
+                </Border.Background>
+            </Border>
+
+            <Grid Margin="22,18,22,20">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Draggable Header -->
+                <DockPanel Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_Drag" Margin="0,0,0,18">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="40" Height="40" CornerRadius="12" Margin="0,0,12,0"
+                                Background="{StaticResource BrushBrandSoft}"
+                                BorderBrush="{StaticResource BrushBrandBorder}" BorderThickness="1">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Rectangle Canvas.Left="6" Canvas.Top="2" Width="12" Height="20" RadiusX="3" RadiusY="3"
+                                               Fill="#30A3FF3C" Stroke="#A3FF3C" StrokeThickness="2"/>
+                                    <Line X1="10" Y1="18.5" X2="14" Y2="18.5" Stroke="#A3FF3C" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtHeaderTitle" Text="Install BrokenPhone"
+                                       FontFamily="{StaticResource FontDisplay}" FontSize="19" FontWeight="SemiBold"
+                                       Foreground="{StaticResource BrushTextPrimary}"/>
+                            <TextBlock x:Name="TxtHeaderSub" Text="Version 1.0.0  ·  Wireless Mic, Clipboard &amp; File Bridge"
+                                       FontFamily="{StaticResource FontSans}" FontSize="11.5"
+                                       Foreground="{StaticResource BrushTextSecondary}"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <Button DockPanel.Dock="Right" Content="✕" Width="30" Height="30" Padding="0"
+                            Style="{StaticResource SecondaryGlassBtn}" Click="BtnClose_Click" VerticalAlignment="Top"/>
+                </DockPanel>
+
+                <!-- INSTALL MODE CONTENT -->
+                <StackPanel x:Name="InstallPanel" Grid.Row="1">
+                    <!-- Destination Folder Card -->
+                    <Border Background="{StaticResource BrushCardGlass}" BorderBrush="{StaticResource BrushSpecularBorder}"
+                            BorderThickness="1" CornerRadius="16" Padding="16,13" Margin="0,0,0,13">
+                        <StackPanel>
+                            <TextBlock Text="INSTALL LOCATION" FontFamily="{StaticResource FontMono}" FontSize="9.5"
+                                       FontWeight="SemiBold" Foreground="{StaticResource BrushBrand}" Margin="0,0,0,7"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Background="{StaticResource BrushWellRecessed}"
+                                        BorderBrush="{StaticResource BrushHairline}" BorderThickness="1"
+                                        CornerRadius="10" Padding="10,8" Margin="0,0,8,0">
+                                    <TextBlock x:Name="TxtInstallDir" FontFamily="{StaticResource FontMono}" FontSize="11"
+                                               Foreground="{StaticResource BrushTextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                                <Button Grid.Column="1" Content="Browse..." Style="{StaticResource SecondaryGlassBtn}" Click="BtnBrowse_Click"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Shortcuts & Startup Card -->
+                    <Border Background="{StaticResource BrushCardGlass}" BorderBrush="{StaticResource BrushSpecularBorder}"
+                            BorderThickness="1" CornerRadius="16" Padding="16,13" Margin="0,0,0,13">
+                        <StackPanel>
+                            <TextBlock Text="SHORTCUTS &amp; STARTUP OPTIONS" FontFamily="{StaticResource FontMono}" FontSize="9.5"
+                                       FontWeight="SemiBold" Foreground="{StaticResource BrushBrand}" Margin="0,0,0,11"/>
+
+                            <CheckBox x:Name="ChkDesktopShortcut" Style="{StaticResource SetupCheckBox}" IsChecked="True">
+                                <StackPanel>
+                                    <TextBlock Text="Create a Desktop shortcut" FontWeight="SemiBold" Foreground="{StaticResource BrushTextPrimary}"/>
+                                    <TextBlock Text="One-click launch from your Windows Desktop" FontSize="11" Foreground="{StaticResource BrushTextSecondary}"/>
+                                </StackPanel>
+                            </CheckBox>
+
+                            <CheckBox x:Name="ChkStartMenu" Style="{StaticResource SetupCheckBox}" IsChecked="True">
+                                <StackPanel>
+                                    <TextBlock Text="Create a Start Menu shortcut" FontWeight="SemiBold" Foreground="{StaticResource BrushTextPrimary}"/>
+                                    <TextBlock Text="Find BrokenPhone instantly via Windows Search" FontSize="11" Foreground="{StaticResource BrushTextSecondary}"/>
+                                </StackPanel>
+                            </CheckBox>
+
+                            <CheckBox x:Name="ChkAutoStart" Style="{StaticResource SetupCheckBox}" IsChecked="True">
+                                <StackPanel>
+                                    <TextBlock Text="Start automatically with Windows (silently in tray)" Foreground="{StaticResource BrushTextPrimary}"/>
+                                    <TextBlock Text="Ready in the background with Mic, Clipboard &amp; File Transfer" FontSize="11" Foreground="{StaticResource BrushTextSecondary}"/>
+                                </StackPanel>
+                            </CheckBox>
+
+                            <CheckBox x:Name="ChkLaunchAfter" Style="{StaticResource SetupCheckBox}" IsChecked="True" Margin="0"
+                                      Content="Launch BrokenPhone when installation finishes"/>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Progress Area -->
+                    <StackPanel x:Name="ProgressPanel" Visibility="Collapsed" Margin="2,2,2,0">
+                        <TextBlock x:Name="TxtProgressStatus" Text="Installing..." FontFamily="{StaticResource FontSans}"
+                                   FontSize="12" Foreground="{StaticResource BrushSage}" Margin="0,0,0,6"/>
+                        <Border Background="{StaticResource BrushWellRecessed}" BorderBrush="{StaticResource BrushHairline}"
+                                BorderThickness="1" CornerRadius="5" Height="8" ClipToBounds="True">
+                            <Border x:Name="ProgressFill" HorizontalAlignment="Left" Width="0" CornerRadius="5"
+                                    Background="{StaticResource BrushBrandGradient}"/>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- UNINSTALL MODE CONTENT -->
+                <StackPanel x:Name="UninstallPanel" Grid.Row="1" Visibility="Collapsed" VerticalAlignment="Center">
+                    <Border Background="{StaticResource BrushCardGlass}" BorderBrush="{StaticResource BrushSpecularBorder}"
+                            BorderThickness="1" CornerRadius="16" Padding="18,16">
+                        <StackPanel>
+                            <TextBlock Text="Remove BrokenPhone from this PC?" FontFamily="{StaticResource FontDisplay}"
+                                       FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource BrushTextPrimary}" Margin="0,0,0,8"/>
+                            <TextBlock Text="This removes the application files, Desktop and Start Menu shortcuts, and Windows auto-start registration."
+                                       FontSize="12.5" Foreground="{StaticResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                            <Border Background="#222DD4BF" BorderBrush="#582DD4BF" BorderThickness="1" CornerRadius="10" Padding="11,8">
+                                <TextBlock Text="✓ Your saved preferences and paired phone config in AppData will be preserved."
+                                           FontSize="12" Foreground="#99F6E4" TextWrapping="Wrap"/>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel x:Name="UninstallProgressPanel" Visibility="Collapsed" Margin="2,14,2,0">
+                        <TextBlock x:Name="TxtUninstallStatus" Text="Uninstalling..." FontSize="12"
+                                   Foreground="{StaticResource BrushSage}" Margin="0,0,0,6"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Footer Buttons -->
+                <DockPanel Grid.Row="2" Margin="0,12,0,0">
+                    <TextBlock x:Name="TxtFooterNote" Text="Per-user install · No admin privileges needed"
+                               FontFamily="{StaticResource FontSans}" FontSize="11"
+                               Foreground="{StaticResource BrushTextMuted}" VerticalAlignment="Center"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="BtnCancel" Content="Cancel" Style="{StaticResource SecondaryGlassBtn}"
+                                Margin="0,0,8,0" Click="BtnClose_Click"/>
+                        <Button x:Name="BtnAction" Content="Install BrokenPhone" Style="{StaticResource PrimaryGlassBtn}"
+                                Click="BtnAction_Click"/>
+                    </StackPanel>
+                </DockPanel>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

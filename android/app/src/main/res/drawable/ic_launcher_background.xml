@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep Liquid Obsidian Canvas -->
+    <path
+        android:pathData="M0,0h108v108h-108z"
+        android:fillColor="#060C10" />
+    <!-- Upper-Right Bio-Teal Aura (PC Glow) -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="74"
+                android:centerY="30"
+                android:gradientRadius="66">
+                <item android:color="#422DD4BF" android:offset="0.0" />
+                <item android:color="#1614B8A6" android:offset="0.55" />
+                <item android:color="#00060C10" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Lower-Left Neon Bio-Lime Aura (Phone Glow) -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="34"
+                android:centerY="76"
+                android:gradientRadius="62">
+                <item android:color="#3AA3FF3C" android:offset="0.0" />
+                <item android:color="#1449E59A" android:offset="0.52" />
+                <item android:color="#00060C10" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,707 @@
+<Window x:Class="BrokenPhone.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="BrokenPhone"
+        Icon="Assets/BrokenPhone.ico"
+        Width="618" Height="776"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ResizeMode="NoResize"
+        Background="Transparent"
+        Foreground="{DynamicResource BrushTextPrimary}"
+        FontFamily="{DynamicResource FontSans}"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        ShowInTaskbar="False"
+        AllowDrop="True"
+        DragOver="Window_DragOver"
+        Drop="Window_Drop"
+        Closing="Window_Closing">
+
+    <!-- Liquid Glass Studio Surface -->
+    <Border Margin="12" CornerRadius="20"
+            Background="{DynamicResource BrushWindowBg}"
+            BorderBrush="{DynamicResource BrushSpecularBorder}" BorderThickness="1.1">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="28" ShadowDepth="7" Opacity="0.58" Color="#000000"/>
+        </Border.Effect>
+        <Grid ClipToBounds="True">
+            <!-- Subtle Ambient Liquid Aurora Glows (matches BrokenMic v1.5 craft across all 5 themes) -->
+            <Canvas IsHitTestVisible="False">
+                <Ellipse Width="380" Height="380" Canvas.Left="280" Canvas.Top="-150" Opacity="0.85">
+                    <Ellipse.Fill>
+                        <RadialGradientBrush>
+                            <GradientStop Color="#38A3FF3C" Offset="0"/>
+                            <GradientStop Color="#0005090C" Offset="1"/>
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
+                <Ellipse Width="340" Height="340" Canvas.Left="-120" Canvas.Top="440" Opacity="0.80">
+                    <Ellipse.Fill>
+                        <RadialGradientBrush>
+                            <GradientStop Color="#322DD4BF" Offset="0"/>
+                            <GradientStop Color="#0005090C" Offset="1"/>
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
+            </Canvas>
+
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="54"/>
+                    <RowDefinition Height="50"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- ========================================================================= -->
+                <!--  LIQUID GLASS TITLEBAR                                                    -->
+                <!-- ========================================================================= -->
+                <Border Grid.Row="0" Background="Transparent"
+                        BorderBrush="{DynamicResource BrushHairline}" BorderThickness="0,0,0,1"
+                        Padding="16,0,12,0" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Brand Mark (New Phone <-> PC Bridge Emblem!) + Version + Live Status -->
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="30" Height="30" CornerRadius="9"
+                                    Background="{DynamicResource BrushBrandSoft}"
+                                    BorderBrush="{DynamicResource BrushBrandBorder}" BorderThickness="1">
+                                <Viewbox Width="18" Height="18">
+                                    <Canvas Width="24" Height="24">
+                                        <!-- Upper-right PC frame -->
+                                        <Rectangle Canvas.Left="9.5" Canvas.Top="3.5" Width="12" Height="9.5" RadiusX="2" RadiusY="2"
+                                                   Stroke="{DynamicResource BrushSecondaryAccent}" StrokeThickness="1.8"/>
+                                        <Line X1="13.5" Y1="15.2" X2="18.5" Y2="15.2" Stroke="{DynamicResource BrushSecondaryAccent}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <!-- Lower-left Phone frame -->
+                                        <Rectangle Canvas.Left="2.5" Canvas.Top="7.5" Width="10" Height="13.5" RadiusX="2.2" RadiusY="2.2"
+                                                   Fill="{DynamicResource BrushWindowBg}" Stroke="{DynamicResource BrushBrand}" StrokeThickness="1.9"/>
+                                        <!-- Sync bridge arrow -->
+                                        <Path Data="M5.5,16.2 L9.5,12.2 M6.8,12.2 L9.5,12.2 L9.5,14.9"
+                                              Stroke="{DynamicResource BrushBrand}" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <TextBlock Text="BrokenPhone" FontFamily="{DynamicResource FontDisplay}"
+                                       FontSize="15.5" FontWeight="Bold" Foreground="{DynamicResource BrushTextPrimary}"
+                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
+                            <Border Background="{DynamicResource BrushWellRecessed}" BorderBrush="{DynamicResource BrushHairline}"
+                                    BorderThickness="1" CornerRadius="6" Padding="6,2" Margin="7,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="v2.0" FontFamily="{DynamicResource FontMono}" FontSize="9.5"
+                                           FontWeight="SemiBold" Foreground="{DynamicResource BrushSecondaryAccent}"/>
+                            </Border>
+                            <Border x:Name="HeaderStatusPill" Background="{DynamicResource BrushWellRecessed}"
+                                    BorderBrush="{DynamicResource BrushHairline}" BorderThickness="1"
+                                    CornerRadius="11" Padding="9,3.5" Margin="9,0,0,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse x:Name="HeaderStatusDot" Width="6.5" Height="6.5" Fill="{DynamicResource BrushTextMuted}"
+                                             VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="HeaderStatusText" Text="Waiting for phone" FontFamily="{DynamicResource FontMono}"
+                                               FontSize="10" Foreground="{DynamicResource BrushTextSecondary}" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Master Switch + Hide/Close -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox x:Name="MasterPowerToggle" Style="{StaticResource CompactSwitch}"
+                                      ToolTip="Master Power ON / OFF (Ctrl+Alt+P)" Margin="0,0,10,0"
+                                      Click="MasterPowerToggle_Click"/>
+                            <Button Style="{StaticResource CaptionIconBtn}" ToolTip="Hide to System Tray"
+                                    Click="HideToTrayBtn_Click" Margin="0,0,2,0">
+                                <Path Data="M6,12 H18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="13" Height="13" Stretch="Uniform"/>
+                            </Button>
+                            <Button Style="{StaticResource CaptionIconBtn}" ToolTip="Close to System Tray"
+                                    Click="HideToTrayBtn_Click">
+                                <Path Data="M6,6 L18,18 M18,6 L6,18" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="12" Height="12" Stretch="Uniform"/>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- ========================================================================= -->
+                <!--  5-SECTION GLASS NAVIGATION BAR WITH VECTOR ICONS                         -->
+                <!-- ========================================================================= -->
+                <Border Grid.Row="1" Padding="14,7" BorderBrush="{DynamicResource BrushHairline}" BorderThickness="0,0,0,1">
+                    <UniformGrid Rows="1" Columns="5">
+                        <RadioButton x:Name="TabOverview" GroupName="MainTabs" Style="{StaticResource NavTabBtn}" IsChecked="True" Checked="NavTab_Checked">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <Path Data="M12,12 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 M12,12 m-2.5,0 a2.5,2.5 0 1,0 5,0 a2.5,2.5 0 1,0 -5,0"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Core" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="TabMic" GroupName="MainTabs" Style="{StaticResource NavTabBtn}" Checked="NavTab_Checked">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <Path Data="M9,3 A3,3 0 0,1 15,3 L15,10 A3,3 0 0,1 9,10 Z M6,10 A6,6 0 0,0 18,10 M12,16 L12,21 M8.5,21 L15.5,21"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Mic" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="TabClipboard" GroupName="MainTabs" Style="{StaticResource NavTabBtn}" Checked="NavTab_Checked">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <Path Data="M9,4 L15,4 L15,7 L9,7 Z M6,6 L5,6 L5,20 L19,20 L19,6 L18,6 M8,12 L16,12 M8,16 L13.5,16"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Clipboard" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="TabFiles" GroupName="MainTabs" Style="{StaticResource NavTabBtn}" Checked="NavTab_Checked">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <Path Data="M3,6 L10,6 L12,8.5 L21,8.5 L21,19 L3,19 Z"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeLineJoin="Round"
+                                      Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Files" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="TabSettings" GroupName="MainTabs" Style="{StaticResource NavTabBtn}" Checked="NavTab_Checked">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <Path Data="M4,6 L20,6 M4,12 L20,12 M4,18 L20,18 M9,4 L9,8 M15,10 L15,14 M10,16 L10,20"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round"
+                                      Width="13" Height="13" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Settings" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                    </UniformGrid>
+                </Border>
+
+                <!-- ========================================================================= -->
+                <!--  SCROLLABLE SECTION BODY                                                  -->
+                <!-- ========================================================================= -->
+                <ScrollViewer x:Name="BodyScrollViewer" Grid.Row="2" Focusable="False" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Grid Margin="16,14,16,16">
+
+                        <!-- ================================================================= -->
+                        <!--  SECTION 1: CORE CONNECTIVITY ENGINE & HUB                        -->
+                        <!-- ================================================================= -->
+                        <StackPanel x:Name="PanelOverview">
+                            <!-- Connection Hero Card -->
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="CORE CONNECTIVITY ENGINE" Style="{StaticResource SectionEyebrow}"/>
+                                            <TextBlock x:Name="OverviewTitle" Text="Waiting for phone" FontSize="19" FontWeight="Bold"
+                                                       Foreground="{DynamicResource BrushTextPrimary}" Margin="0,4,0,0"/>
+                                            <TextBlock x:Name="OverviewSubtitle" Text="Open BrokenPhone on your phone to connect over USB, Wi-Fi, Tailscale, or Bluetooth."
+                                                       FontSize="12" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="12,0,0,0">
+                                            <Border Style="{StaticResource MinimalWell}" Padding="11,7">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="OverviewTransportText" Text="Offline" FontFamily="{DynamicResource FontMono}"
+                                                               FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource BrushBrand}" HorizontalAlignment="Right"/>
+                                                    <TextBlock x:Name="OverviewRttText" Text="— ms" FontFamily="{DynamicResource FontMono}"
+                                                               FontSize="10" Foreground="{DynamicResource BrushTextMuted}" HorizontalAlignment="Right" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- 4-Tile Zero-Conflict Transport Mesh + Tailscale ON/OFF Toggle! -->
+                                    <Grid Margin="0,12,0,8">
+                                        <TextBlock Text="ZERO-CONFLICT TRANSPORT MESH" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <Button x:Name="TailscaleQuickBtn" Style="{StaticResource QuietBtn}" Content="Tailscale: ON"
+                                                Padding="10,4" FontSize="10.5" HorizontalAlignment="Right" Click="TailscaleQuickBtn_Click"/>
+                                    </Grid>
+                                    <UniformGrid Rows="1" Columns="4">
+                                        <Border x:Name="MeshUsbTile" Style="{StaticResource MinimalWell}" Padding="8,7" Margin="0,0,6,0">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="USB" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="MeshUsbSub" Text="ADB Bridge" FontFamily="{DynamicResource FontMono}" FontSize="9.5" Foreground="{DynamicResource BrushTextMuted}" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border x:Name="MeshWifiTile" Style="{StaticResource MinimalWell}" Padding="8,7" Margin="0,0,6,0">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="Wi-Fi" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="MeshWifiSub" Text="LAN Ready" FontFamily="{DynamicResource FontMono}" FontSize="9.5" Foreground="{DynamicResource BrushSecondaryAccent}" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border x:Name="MeshTsTile" Style="{StaticResource MinimalWell}" Padding="8,7" Margin="0,0,6,0">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="Tailscale" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="MeshTsSub" Text="Ready" FontFamily="{DynamicResource FontMono}" FontSize="9.5" Foreground="{DynamicResource BrushSecondaryAccent}" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border x:Name="MeshBtTile" Style="{StaticResource MinimalWell}" Padding="8,7">
+                                            <StackPanel HorizontalAlignment="Center">
+                                                <TextBlock Text="Bluetooth" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" HorizontalAlignment="Center"/>
+                                                <TextBlock x:Name="MeshBtSub" Text="RFCOMM" FontFamily="{DynamicResource FontMono}" FontSize="9.5" Foreground="{DynamicResource BrushSecondaryAccent}" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Two-Way Synced Feature Toggles Card -->
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <TextBlock Text="SYNCED MODULES" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Syncs live between PC &amp; Phone" FontFamily="{DynamicResource FontMono}" FontSize="10"
+                                                   Foreground="{DynamicResource BrushSecondaryAccent}" HorizontalAlignment="Right"/>
+                                    </Grid>
+
+                                    <Border Style="{StaticResource MinimalWell}" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Wireless Microphone" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                <TextBlock x:Name="ModMicSub" Text="On-demand 48 kHz Opus · Phone mic stays free when idle"
+                                                           FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <CheckBox x:Name="ModMicToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}"
+                                                      IsChecked="True" Click="FeatureToggle_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Border Style="{StaticResource MinimalWell}" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Clipboard Sync" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                <TextBlock x:Name="ModClipSub" Text="Two-way text, links &amp; images over reliable channel"
+                                                           FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <CheckBox x:Name="ModClipToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}"
+                                                      IsChecked="True" Click="FeatureToggle_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Border Style="{StaticResource MinimalWell}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="File Transfer" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                <TextBlock x:Name="ModFilesSub" Text="Floating Drop Card, Smart Paste (Ctrl+Alt+V) &amp; Quick-Drop Dock"
+                                                           FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <CheckBox x:Name="ModFilesToggle" Grid.Column="1" Style="{StaticResource CompactSwitch}"
+                                                      IsChecked="True" Click="FeatureToggle_Click"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Connected Devices Card -->
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="CONNECTED DEVICES" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="PhoneCountText" Text="0 online" FontFamily="{DynamicResource FontMono}"
+                                                   FontSize="10.5" Foreground="{DynamicResource BrushTextMuted}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <TextBlock x:Name="NoPhonesHint" Text="No phones connected yet. Keep BrokenPhone open on your phone on the same Wi-Fi, USB, Tailscale, or paired Bluetooth."
+                                               FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap"/>
+                                    <StackPanel x:Name="PhonesListPanel" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Quick Pair / Network Info Card -->
+                            <Border Style="{StaticResource MinimalCard}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="112" Height="112" CornerRadius="12" Background="#FFFFFF" Padding="6" Margin="0,0,14,0">
+                                        <Image x:Name="PairingQrImage" Stretch="Uniform"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="SCAN QR ON PHONE TO PAIR" Style="{StaticResource SectionEyebrow}"/>
+                                        <TextBlock x:Name="EndpointLanText" Text="LAN: —" FontFamily="{DynamicResource FontMono}" FontSize="11"
+                                                   Foreground="{DynamicResource BrushTextPrimary}" Margin="0,6,0,0"/>
+                                        <TextBlock x:Name="EndpointTailscaleText" Text="Tailscale: —" FontFamily="{DynamicResource FontMono}" FontSize="11"
+                                                   Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                        <TextBlock x:Name="EndpointBtText" Text="Bluetooth: —" FontFamily="{DynamicResource FontMono}" FontSize="11"
+                                                   Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                            <Button Style="{StaticResource QuietBtn}" Content="Copy Pair JSON" Margin="0,0,6,0" Click="CopyPairJsonBtn_Click"/>
+                                            <Button Style="{StaticResource QuietBtn}" Content="Refresh" Click="RefreshEndpointsBtn_Click"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================================================================= -->
+                        <!--  SECTION 2: MIC (100% BrokenMic v1.5 Parity + Synced DSP)         -->
+                        <!-- ================================================================= -->
+                        <StackPanel x:Name="PanelMic" Visibility="Collapsed">
+                            <Border x:Name="VbCableBanner" Background="{DynamicResource BrushCrimsonSoft}"
+                                    BorderBrush="{DynamicResource BrushCrimsonBorder}" BorderThickness="1"
+                                    CornerRadius="12" Padding="13,10" Margin="0,0,0,12" Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <TextBlock Text="Virtual Microphone Driver Needed" FontWeight="SemiBold" FontSize="12.5" Foreground="#FCA5A5"/>
+                                        <TextBlock x:Name="VbCableBannerDetail" FontSize="11" Foreground="#FECACA" TextWrapping="Wrap" Margin="0,2,0,0"
+                                                   Text="Install VB-CABLE once so Windows apps see 'Broken Mic' as an input."/>
+                                    </StackPanel>
+                                    <Button x:Name="InstallVbCableBtn" Grid.Column="1" Style="{StaticResource PrimaryBtn}"
+                                            Background="#DC2626" Foreground="#FFFFFF" Content="Install" Click="InstallVbCableBtn_Click"/>
+                                </Grid>
+                            </Border>
+
+                            <Border x:Name="SpeakerWarnBanner" Background="{DynamicResource BrushAmberSoft}"
+                                    BorderBrush="{DynamicResource BrushAmberBorder}" BorderThickness="1"
+                                    CornerRadius="12" Padding="13,9" Margin="0,0,0,12" Visibility="Collapsed">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#FDE68A" FontSize="11.5"
+                                               Text="Windows switched Speakers to CABLE Input. Pick your real Speakers/Earbuds under Output."/>
+                                    <Button Grid.Column="1" Style="{StaticResource QuietBtn}" Content="Sound Settings" Margin="10,0,0,0" Click="OpenSoundSettingsBtn_Click"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Mic Live Stage -->
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="WIRELESS MICROPHONE" Style="{StaticResource SectionEyebrow}"/>
+                                            <TextBlock x:Name="MicStatusTitle" Text="Standby · Phone mic free" FontSize="16.5" FontWeight="Bold"
+                                                       Foreground="{DynamicResource BrushTextPrimary}" Margin="0,3,0,0"/>
+                                            <TextBlock x:Name="MicStatusSub" Text="Activates automatically when Discord, Meet, Zoom, or OBS opens the mic."
+                                                       FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="MicSectionToggle" Style="{StaticResource CompactSwitch}"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Top" IsChecked="True" Click="FeatureToggle_Click"/>
+                                    </Grid>
+
+                                    <Border Style="{StaticResource MinimalWell}" Height="68" Margin="0,0,0,10">
+                                        <Grid>
+                                            <StackPanel x:Name="HeroBarsPanel" Orientation="Horizontal"
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center" Height="44"/>
+                                            <TextBlock x:Name="HeroDbText" Text="-inf dB" FontFamily="{DynamicResource FontMono}"
+                                                       FontSize="10" Foreground="{DynamicResource BrushTextMuted}"
+                                                       HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                                            <TextBlock x:Name="HeroJitterText" Text="Opus 48kHz" FontFamily="{DynamicResource FontMono}"
+                                                       FontSize="10" Foreground="{DynamicResource BrushTextMuted}"
+                                                       HorizontalAlignment="Left" VerticalAlignment="Top"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Style="{StaticResource MinimalWell}" Padding="3" Margin="0,0,10,0">
+                                            <UniformGrid Rows="1" Columns="2">
+                                                <RadioButton x:Name="ModeAutoBtn" GroupName="MicCaptureMode" Style="{StaticResource NavTabBtn}"
+                                                             Content="Auto On-Demand" IsChecked="True" Checked="CaptureMode_Checked"/>
+                                                <RadioButton x:Name="ModeAlwaysBtn" GroupName="MicCaptureMode" Style="{StaticResource NavTabBtn}"
+                                                             Content="Always Active" Checked="CaptureMode_Checked"/>
+                                            </UniformGrid>
+                                        </Border>
+                                        <Button x:Name="MuteBtn" Grid.Column="1" Style="{StaticResource QuietBtn}" Content="Mute" MinWidth="82" Click="MuteBtn_Click"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Consolidated Mic Settings & DSP (Synced PC <-> Phone!) -->
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,12">
+                                        <TextBlock Text="MIC SETTINGS &amp; DSP" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Synced PC ↔ Phone" FontFamily="{DynamicResource FontMono}" FontSize="10"
+                                                   Foreground="{DynamicResource BrushBrand}" HorizontalAlignment="Right"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,12">
+                                        <TextBlock Text="Audio Codec" FontSize="12.5" Foreground="{DynamicResource BrushTextPrimary}" VerticalAlignment="Center"/>
+                                        <StackPanel x:Name="MicCodecPanel" Orientation="Horizontal" HorizontalAlignment="Right"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,4">
+                                        <TextBlock Text="Microphone Gain" FontSize="12.5" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                        <TextBlock x:Name="GainValueText" Text="1.0x" FontFamily="{DynamicResource FontMono}"
+                                                   FontSize="11.5" Foreground="{DynamicResource BrushBrand}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <Slider x:Name="GainSlider" Style="{StaticResource MinimalSlider}" Minimum="0.2" Maximum="4.0" Value="1.0"
+                                            TickFrequency="0.1" ValueChanged="GainSlider_ValueChanged" Margin="0,0,0,12"/>
+
+                                    <CheckBox x:Name="ChkHighPass" Style="{StaticResource MinimalSwitch}" Content="80 Hz Low-Cut Rumble Filter" Margin="0,0,0,10" Click="DspOption_Changed"/>
+                                    <CheckBox x:Name="ChkNoiseGate" Style="{StaticResource MinimalSwitch}" Content="Smooth Noise Gate (-48 dB)" Margin="0,0,0,10" Click="DspOption_Changed"/>
+                                    <CheckBox x:Name="ChkRnNoise" Style="{StaticResource MinimalSwitch}" Content="AI Noise Suppression (RNNoise DSP)" Margin="0,0,0,10" Click="DspOption_Changed"/>
+                                    <CheckBox x:Name="ChkFloatingHud" Style="{StaticResource MinimalSwitch}" Content="Auto-Appearing Floating Live Voice HUD (PC only)" Click="MicUiOption_Changed"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Virtual Microphone Device Card -->
+                            <Border Style="{StaticResource MinimalCard}">
+                                <StackPanel>
+                                    <TextBlock Text="VIRTUAL MICROPHONE" Style="{StaticResource SectionEyebrow}" Margin="0,0,0,8"/>
+                                    <TextBlock x:Name="VirtualMicHealthText" Text="Checking virtual microphone..." FontSize="12"
+                                               Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button x:Name="RenameVirtualMicBtn" Style="{StaticResource QuietBtn}" Content="Rename to 'Broken Mic'" Margin="0,0,6,0" Click="RenameVirtualMicBtn_Click"/>
+                                        <Button Style="{StaticResource QuietBtn}" Content="Re-sync Audio" Margin="0,0,6,0" Click="ResyncVirtualMicBtn_Click"/>
+                                        <Button Style="{StaticResource QuietBtn}" Content="Sound Settings" Click="OpenSoundSettingsBtn_Click"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================================================================= -->
+                        <!--  SECTION 3: CLIPBOARD (Feed + Synced Settings)                    -->
+                        <!-- ================================================================= -->
+                        <StackPanel x:Name="PanelClipboard" Visibility="Collapsed">
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="CLIPBOARD SYNC" Style="{StaticResource SectionEyebrow}"/>
+                                            <TextBlock x:Name="ClipStatusTitle" Text="Two-way sync active" FontSize="16.5" FontWeight="Bold"
+                                                       Foreground="{DynamicResource BrushTextPrimary}" Margin="0,3,0,0"/>
+                                            <TextBlock Text="Text, links, and images sync seamlessly between your phone and laptop."
+                                                       FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="ClipSectionToggle" Style="{StaticResource CompactSwitch}"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Top" IsChecked="True" Click="FeatureToggle_Click"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,4,0,8">
+                                        <TextBlock Text="RECENT SYNCED CLIPS" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource QuietBtn}" Content="Clear" Padding="9,3" FontSize="10.5"
+                                                HorizontalAlignment="Right" Click="ClearClipHistoryBtn_Click"/>
+                                    </Grid>
+
+                                    <TextBlock x:Name="NoClipsHint" Text="Copy any text, link, or image on your phone or PC to see it appear here."
+                                               FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}" Margin="0,2,0,4"/>
+                                    <StackPanel x:Name="ClipHistoryPanel"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Consolidated Clipboard Settings (ALL SYNCED PC <-> PHONE!) -->
+                            <Border Style="{StaticResource MinimalCard}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,12">
+                                        <TextBlock Text="CLIPBOARD SETTINGS" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="Synced PC ↔ Phone" FontFamily="{DynamicResource FontMono}" FontSize="10"
+                                                   Foreground="{DynamicResource BrushBrand}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <CheckBox x:Name="ChkClipSyncImages" Style="{StaticResource MinimalSwitch}" Content="Sync copied images &amp; screenshots" Margin="0,0,0,10" Click="ClipSettings_Changed"/>
+                                    <CheckBox x:Name="ChkClipIgnoreSensitive" Style="{StaticResource MinimalSwitch}" Content="Ignore passwords &amp; sensitive clipboard entries" Margin="0,0,0,10" Click="ClipSettings_Changed"/>
+                                    <CheckBox x:Name="ChkClipCompressBt" Style="{StaticResource MinimalSwitch}" Content="Compress large images when on Bluetooth" Margin="0,0,0,10" Click="ClipSettings_Changed"/>
+                                    <CheckBox x:Name="ChkClipShowBanner" Style="{StaticResource MinimalSwitch}" Content="Show brief PC HUD banner on incoming clip (PC only)" Margin="0,0,0,12" Click="ClipLocalBanner_Changed"/>
+
+                                    <Grid>
+                                        <TextBlock Text="Maximum synced image size" FontSize="12.5" Foreground="{DynamicResource BrushTextPrimary}" VerticalAlignment="Center"/>
+                                        <StackPanel x:Name="ClipMaxMbPanel" Orientation="Horizontal" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================================================================= -->
+                        <!--  SECTION 4: FILES (Drop Box + Recent Drops + Win11 Integration)   -->
+                        <!-- ================================================================= -->
+                        <StackPanel x:Name="PanelFiles" Visibility="Collapsed">
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <TextBlock Text="FILE TRANSFER" Style="{StaticResource SectionEyebrow}"/>
+                                            <TextBlock x:Name="FilesStatusTitle" Text="Ready to send &amp; receive" FontSize="16.5" FontWeight="Bold"
+                                                       Foreground="{DynamicResource BrushTextPrimary}" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="FilesSectionToggle" Style="{StaticResource CompactSwitch}"
+                                                  HorizontalAlignment="Right" VerticalAlignment="Top" IsChecked="True" Click="FeatureToggle_Click"/>
+                                    </Grid>
+
+                                    <Border x:Name="FilesDropBox" AllowDrop="True"
+                                            Background="{DynamicResource BrushWellRecessed}"
+                                            BorderBrush="{DynamicResource BrushBrandBorder}" BorderThickness="1.2"
+                                            CornerRadius="14" Padding="16,18" Cursor="Hand"
+                                            DragEnter="FilesDropBox_DragOver" DragOver="FilesDropBox_DragOver"
+                                            Drop="FilesDropBox_Drop" MouseLeftButtonUp="FilesDropBox_Click">
+                                        <StackPanel HorizontalAlignment="Center">
+                                            <TextBlock Text="Drop files here (or anywhere on this window) to send to phone" FontSize="13" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource BrushTextPrimary}" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="Also works via Right-Click, Send To, Floating Edge Dock, or Ctrl+Alt+S (Explorer &amp; Desktop)"
+                                                       FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" HorizontalAlignment="Center" Margin="0,4,0,12"/>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Button Style="{StaticResource PrimaryBtn}" Content="Choose Files…" Margin="0,0,8,0" Click="ChooseFilesToSendBtn_Click"/>
+                                                <Button Style="{StaticResource QuietBtn}" Content="Send Clipboard" Margin="0,0,8,0" ToolTip="Send copied file or screenshot (Ctrl+Alt+Shift+S)" Click="SendClipboardFileBtn_Click"/>
+                                                <Button Style="{StaticResource QuietBtn}" Content="Preview Drop Card" ToolTip="Test the Floating Drop Card right now" Click="PreviewFloatingCardBtn_Click"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <StackPanel x:Name="ActiveTransfersPanel" Margin="0,10,0,0" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Recent Phone Drops Card -->
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,8">
+                                        <TextBlock Text="RECENT PHONE DROPS" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource QuietBtn}" Content="Clear Temp" Padding="9,3" FontSize="10.5"
+                                                HorizontalAlignment="Right" Click="ClearStagingBtn_Click"/>
+                                    </Grid>
+                                    <TextBlock x:Name="NoDropsHint" Text="Files shared from your phone appear here and on your Floating Drop Card."
+                                               FontSize="11.5" Foreground="{DynamicResource BrushTextMuted}"/>
+                                    <StackPanel x:Name="RecentDropsPanel" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Consolidated File Transfer Settings -->
+                            <Border Style="{StaticResource MinimalCard}">
+                                <StackPanel>
+                                    <TextBlock Text="FILE TRANSFER SETTINGS" Style="{StaticResource SectionEyebrow}" Margin="0,0,0,12"/>
+
+                                    <TextBlock Text="Default permanent PC save folder" FontSize="12" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,0,0,5"/>
+                                    <Grid Margin="0,0,0,12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Style="{StaticResource MinimalWell}" Padding="9,6" Margin="0,0,6,0">
+                                            <TextBlock x:Name="DefaultPcFolderText" Text="Documents\BrokenPhone" FontFamily="{DynamicResource FontMono}"
+                                                       FontSize="10.5" Foreground="{DynamicResource BrushTextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                        </Border>
+                                        <Button Grid.Column="1" Style="{StaticResource QuietBtn}" Content="Browse" Margin="0,0,5,0" Click="BrowseDefaultPcFolderBtn_Click"/>
+                                        <Button Grid.Column="2" Style="{StaticResource QuietBtn}" Content="Open" Click="OpenDefaultPcFolderBtn_Click"/>
+                                    </Grid>
+
+                                    <CheckBox x:Name="ChkFloatingDropCard" Style="{StaticResource MinimalSwitch}" Content="Show Floating Drop Card when files arrive from phone" Margin="0,0,0,10" Click="FileSettings_Changed"/>
+                                    <CheckBox x:Name="ChkEdgeDropPortal" Style="{StaticResource MinimalSwitch}" Content="Visible Floating Quick-Drop Edge Dock (PC → Phone)" Margin="0,0,0,10" Click="FileSettings_Changed"/>
+                                    <CheckBox x:Name="ChkContextMenu" Style="{StaticResource MinimalSwitch}" Content="Explorer right-click &amp; 'Send to → BrokenPhone' shortcut" Margin="0,0,0,10" Click="FileSettings_Changed"/>
+                                    <CheckBox x:Name="ChkAutoCopyDrops" Style="{StaticResource MinimalSwitch}" Content="Also auto-copy temporary drops to normal clipboard (synced)" Margin="0,0,0,12" Click="FileSettings_Changed"/>
+
+                                    <!-- Windows 11 Top-Level Right-Click Menu Activator -->
+                                    <Border Style="{StaticResource MinimalWell}" Margin="0,0,0,12">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <TextBlock Text="Windows 11 Top-Level Right-Click Menu" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                <TextBlock x:Name="Win11MenuStatusText" Text="Checking top-level Explorer integration..." FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <Button x:Name="EnableWin11MenuBtn" Grid.Column="1" Style="{StaticResource PrimaryBtn}" Content="Enable" VerticalAlignment="Center" Click="EnableWin11MenuBtn_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <TextBlock Text="Auto-clean temporary staging after (synced)" FontSize="12.5" Foreground="{DynamicResource BrushTextPrimary}" VerticalAlignment="Center"/>
+                                        <StackPanel x:Name="StagingCleanHoursPanel" Orientation="Horizontal" HorizontalAlignment="Right"/>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,12">
+                                        <TextBlock Text="Quick-Drop Edge Dock side" FontSize="12.5" Foreground="{DynamicResource BrushTextPrimary}" VerticalAlignment="Center"/>
+                                        <StackPanel x:Name="EdgeSidePanel" Orientation="Horizontal" HorizontalAlignment="Right"/>
+                                    </Grid>
+
+                                    <Border Style="{StaticResource MinimalWell}">
+                                        <StackPanel>
+                                            <TextBlock Text="GLOBAL FILE SHORTCUTS" Style="{StaticResource SectionEyebrow}" Margin="0,0,0,6"/>
+                                            <TextBlock Text="Ctrl+Alt+V  — Smart Paste last phone file (preserves clipboard)" FontFamily="{DynamicResource FontMono}" FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}"/>
+                                            <TextBlock Text="Ctrl+Alt+S  — Send selected Explorer or Desktop file(s) to phone" FontFamily="{DynamicResource FontMono}" FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                            <TextBlock Text="Ctrl+Alt+Shift+S — Send copied file or screenshot to phone" FontFamily="{DynamicResource FontMono}" FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================================================================= -->
+                        <!--  SECTION 5: SETTINGS (Appearance + System + About Us)             -->
+                        <!-- ================================================================= -->
+                        <StackPanel x:Name="PanelSettings" Visibility="Collapsed">
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="APPEARANCE" Style="{StaticResource SectionEyebrow}"/>
+                                    <TextBlock Text="Synced live across Windows and your phone" FontSize="11.5"
+                                               Foreground="{DynamicResource BrushTextSecondary}" Margin="0,3,0,12"/>
+
+                                    <TextBlock Text="Theme" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,7"/>
+                                    <UniformGrid x:Name="ThemePresetsGrid" Columns="2" Margin="0,0,0,14"/>
+
+                                    <TextBlock Text="Typography" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,7"/>
+                                    <UniformGrid x:Name="FontPresetsGrid" Columns="3" Margin="0,0,0,14"/>
+
+                                    <TextBlock Text="Accent Color" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}" Margin="0,0,0,7"/>
+                                    <WrapPanel x:Name="AccentSwatchesPanel"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="CONNECTIVITY &amp; SYSTEM" Style="{StaticResource SectionEyebrow}" Margin="0,0,0,12"/>
+                                    <CheckBox x:Name="ChkStartWithWindows" Style="{StaticResource MinimalSwitch}" Content="Start automatically with Windows" Margin="0,0,0,10" Click="SystemSettings_Changed"/>
+                                    <CheckBox x:Name="ChkStartMinimized" Style="{StaticResource MinimalSwitch}" Content="Start minimized in system tray" Margin="0,0,0,10" Click="SystemSettings_Changed"/>
+                                    <CheckBox x:Name="ChkDockNearTray" Style="{StaticResource MinimalSwitch}" Content="Dock window near system tray" Margin="0,0,0,10" Click="SystemSettings_Changed"/>
+                                    <CheckBox x:Name="ChkStartMenuShortcut" Style="{StaticResource MinimalSwitch}" Content="Keep Windows Start Menu shortcut" Margin="0,0,0,12" Click="StartMenuShortcut_Changed"/>
+
+                                    <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="0,0,0,12"/>
+
+                                    <CheckBox x:Name="ChkUsbAdb" Style="{StaticResource MinimalSwitch}" Content="USB ADB Reverse Auto-Bridge (ports 48821 &amp; 48823)" Margin="0,0,0,10" Click="TransportSettings_Changed"/>
+                                    <CheckBox x:Name="ChkLanDiscovery" Style="{StaticResource MinimalSwitch}" Content="LAN Wi-Fi Auto-Discovery &amp; Wake-on-Packet" Margin="0,0,0,10" Click="TransportSettings_Changed"/>
+                                    <CheckBox x:Name="ChkTailscaleEnabled" Style="{StaticResource MinimalSwitch}" Content="Tailscale Remote Mesh Link (synced with Phone)" Margin="0,0,0,10" Click="TailscaleSetting_Changed"/>
+                                    <CheckBox x:Name="ChkBleBeacon" Style="{StaticResource MinimalSwitch}" Content="Bluetooth LE Proximity Wake Beacon" Margin="0,0,0,10" Click="TransportSettings_Changed"/>
+                                    <CheckBox x:Name="ChkBtRfcomm" Style="{StaticResource MinimalSwitch}" Content="Bluetooth Classic RFCOMM Offline Fallback" Click="TransportSettings_Changed"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- About Us Card -->
+                            <Border Style="{StaticResource MinimalCard}">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <TextBlock Text="ABOUT BROKENPHONE" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="v2.0.0" FontFamily="{DynamicResource FontMono}" FontSize="10.5"
+                                                   Foreground="{DynamicResource BrushSecondaryAccent}" HorizontalAlignment="Right"/>
+                                    </Grid>
+                                    <TextBlock Text="BrokenPhone Ecosystem" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                    <TextBlock Text="Created by Tanvir Ahamed Likhon" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushBrand}" Margin="0,2,0,0"/>
+                                    <TextBlock Text="All-in-one Android ↔ Windows 11 bridge uniting 48 kHz wireless mic, two-way clipboard sync, and clutter-free file transfer."
+                                               FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,4,0,12"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Style="{StaticResource QuietBtn}" Content="GitHub Repository" Margin="0,0,8,0" Click="OpenGitHubBtn_Click"/>
+                                        <Button Style="{StaticResource PrimaryBtn}" Content="★ Star / Rate on GitHub" Click="RateGitHubBtn_Click"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BrokenPhone</string>
+    <string name="xposed_description">BrokenPhone system hook: background clipboard sync exemption, OxygenOS anti-freeze, pre-emptive mic yield, and screen-off on-demand capture.</string>
+</resources>

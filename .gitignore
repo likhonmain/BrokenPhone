@@ -1,0 +1,30 @@
+# Build outputs & local release artifacts
+release/
+windows/**/bin/
+windows/**/obj/
+windows/BrokenPhone.Setup/Payload/
+windows/.nupkg-cache/
+windows/NuGet.Config
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+
+# Local planning & session notes
+PLAN_AND_RESUME.md
+
+# Signing keys / secrets (never commit)
+*.pfx
+*.jks
+*.keystore
+*.p12
+*.key
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+Thumbs.db

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <LangVersion>12.0</LangVersion>
+    <AssemblyName>BrokenPhone-Setup</AssemblyName>
+    <RootNamespace>BrokenPhone.Setup</RootNamespace>
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+    <Product>BrokenPhone Setup</Product>
+    <Description>Installer for BrokenPhone — Wireless Phone Mic, Two-Way Clipboard &amp; Clutter-Free File Bridge for Windows.</Description>
+    <ApplicationIcon>..\BrokenPhone.App\Assets\BrokenPhone.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\BrokenPhone.App\Assets\BrokenPhone.ico" Link="Assets\BrokenPhone.ico" />
+    <Resource Include="..\BrokenPhone.App\Assets\Fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('Payload\BrokenPhone.zip')">
+    <EmbeddedResource Include="Payload\BrokenPhone.zip" LogicalName="BrokenPhone.Payload.zip" />
+  </ItemGroup>
+</Project>
