@@ -17,8 +17,8 @@ Dual-Plane framed binary protocol shared across **UDP** (low-latency Opus audio 
 ### Message Types (`type`)
 | Value | Name | Direction | Plane | Payload |
 | :---: | :--- | :--- | :--- | :--- |
-| `1` | `HELLO` | Phone → PC | Any | JSON (`deviceId`, `deviceName`, `transport`, `channel`: `PRIMARY\|DATA\|FILE`, `codec`, `features`, `appearance`) |
-| `2` | `HELLO_ACK` | PC → Phone | Any | JSON (`accepted`, `role`, `captureActive`, `pcName`, `lanIp`, `tailscaleIp`, `udpPort`, `tcpPort`, `filePort`, `btMac`, `features`, `appearance`) |
+| `1` | `HELLO` | Phone → PC | Any | JSON (`deviceId`, `deviceName`, `transport`, `channel`: `PRIMARY\|DATA\|FILE`, `codec`, `features`, `appearance`, `settings`) |
+| `2` | `HELLO_ACK` | PC → Phone | Any | JSON (`accepted`, `role`, `captureActive`, `pcName`, `lanIp`, `tailscaleIp`, `udpPort`, `tcpPort`, `filePort`, `btMac`, `features`, `appearance`, `settings`) |
 | `3` | `AUDIO_OPUS` | Phone → PC | Media | Raw Opus 48 kHz mono 20 ms frame |
 | `4` | `AUDIO_PCM` | Phone → PC | Media | Raw PCM16 little-endian mono samples |
 | `5` | `CMD_CAPTURE` | PC → Phone | Control | JSON (`capture`, `role`, `reason`) |
@@ -35,6 +35,7 @@ Dual-Plane framed binary protocol shared across **UDP** (low-latency Opus audio 
 | `16` | `FILE_CHUNK` | Either | File Lane | Binary: `[4B transferIdLen][transferId UTF-8][8B offset][raw bytes]` |
 | `17` | `FILE_COMPLETE` | Either | File Lane | JSON (`transferId`, `batchId`, `sha256`, `ok`, `error`) |
 | `18` | `FILE_ACK` | Either | File Lane | JSON (`transferId`, `status`: `ACCEPTED\|DELIVERED\|SAVED\|CANCELLED\|ERROR`, `detail`) |
+| `19` | `SETTINGS_SYNC` | Either | Reliable | JSON (`tailscaleEnabled`, `clipSyncImages`, `clipIgnoreSensitive`, `clipCompressOnBluetooth`, `clipMaxImageMb`, `micCaptureMode`, `micCodec`, `micInputGain`, `micHighPass`, `micNoiseGate`, `micNoiseSuppression`, `defaultPhoneToPcMode`, `stagingAutoCleanHours`, `autoCopyTempDropsToClipboard`, `revision`, `sender`) |
 
 ## 2. Default Ports & UUIDs (Isolated from BrokenMic)
 - **LAN Discovery UDP Broadcast Port:** `48819` (`BPHN_DISCOVER_V1`)
