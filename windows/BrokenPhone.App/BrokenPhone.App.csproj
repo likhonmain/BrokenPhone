@@ -9,9 +9,9 @@
     <LangVersion>12.0</LangVersion>
     <AssemblyName>BrokenPhone</AssemblyName>
     <RootNamespace>BrokenPhone.App</RootNamespace>
-    <Version>2.0.1</Version>
-    <AssemblyVersion>2.0.1.0</AssemblyVersion>
-    <FileVersion>2.0.1.0</FileVersion>
+    <Version>2.0.3</Version>
+    <AssemblyVersion>2.0.3.0</AssemblyVersion>
+    <FileVersion>2.0.3.0</FileVersion>
     <ApplicationIcon>Assets\BrokenPhone.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

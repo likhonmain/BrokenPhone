@@ -16,7 +16,7 @@
         DragLeave="Portal_DragLeave"
         DragOver="Portal_DragOver"
         Drop="Portal_Drop">
-    <Grid Background="Transparent">
+    <Grid Background="#01000000">
         <!-- Frosted Translucent Liquid Glass Screen-Edge Handle -->
         <Border x:Name="CollapsedDock" Width="34" Height="94"
                 CornerRadius="15,0,0,15"

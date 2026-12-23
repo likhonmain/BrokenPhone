@@ -80,6 +80,10 @@ public partial class MainWindow : Window
         Action exitApp)
     {
         InitializeComponent();
+        var asmVer = typeof(MainWindow).Assembly.GetName().Version;
+        string verText = asmVer != null ? $"v{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : "v2.0.3";
+        SidebarVersionText.Text = verText;
+        AboutVersionText.Text = verText;
         _orchestrator = orchestrator;
         _clipEngine = clipEngine;
         _clipBridge = clipBridge;

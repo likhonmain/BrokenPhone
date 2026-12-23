@@ -134,7 +134,7 @@ public sealed class ShellIntegrationService : IDisposable
         }
     }
 
-    public static bool SetExplorerContextMenu(bool enable, string? customExePath = null)
+    public static bool SetExplorerContextMenu(bool enable, string? customExePath = null, bool synchronousSparseMsix = false)
     {
         try
         {
@@ -160,11 +160,14 @@ public sealed class ShellIntegrationService : IDisposable
             RegisterKey(FileShellKey, exe);
             RegisterKey(DirShellKey, exe);
 
-            // Opportunistically register the Windows 11 top-level Sparse MSIX silently if already allowed (Developer Mode / trusted cert)
+            // Opportunistically register or migrate the Windows 11 top-level Sparse MSIX silently if allowed
             string? dir = Path.GetDirectoryName(exe);
             if (!string.IsNullOrWhiteSpace(dir))
             {
-                _ = Task.Run(() => TryRegisterWin11SparsePackageQuiet(dir));
+                if (synchronousSparseMsix)
+                    TryRegisterWin11SparsePackageQuiet(dir);
+                else
+                    _ = Task.Run(() => TryRegisterWin11SparsePackageQuiet(dir));
             }
             return true;
         }
@@ -198,9 +201,32 @@ public sealed class ShellIntegrationService : IDisposable
         }
     }
 
+    private static bool IsWin11TopLevelMenuRegisteredForDirectory(string installDir)
+    {
+        try
+        {
+            string normTarget = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var pm = new Windows.Management.Deployment.PackageManager();
+            var pkg = pm.FindPackagesForUser(string.Empty)
+                .FirstOrDefault(p => string.Equals(p.Id.Name, SparsePackageName, StringComparison.OrdinalIgnoreCase));
+            if (pkg == null) return false;
+
+            string? extPath = null;
+            try { extPath = pkg.EffectiveExternalPath; } catch { }
+            if (string.IsNullOrWhiteSpace(extPath)) return false;
+            string normCurrent = Path.GetFullPath(extPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return string.Equals(normCurrent, normTarget, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Attempts silent per-user Sparse MSIX registration (succeeds automatically if Developer Mode is enabled
-    /// or the BrokenPhone shell extension certificate is already trusted).
+    /// or the BrokenPhone shell extension certificate is already trusted), and automatically re-registers
+    /// when BrokenPhone moved from a legacy path (e.g. AppData -> Program Files).
     /// </summary>
     public static bool TryRegisterWin11SparsePackageQuiet(string installDir)
     {
@@ -211,12 +237,13 @@ public sealed class ShellIntegrationService : IDisposable
             string manifest = Path.Combine(installDir, "AppxManifest.xml");
             if (!File.Exists(dll)) return false;
 
-            if (IsWin11TopLevelMenuRegistered()) return true;
+            if (IsWin11TopLevelMenuRegisteredForDirectory(installDir)) return true;
 
             // Try signed/packaged MSIX first if present, then manifest -Register (works cleanly with Developer Mode)
             if (File.Exists(msix))
             {
-                if (RunPowerShellQuiet($"Add-AppxPackage -Path '{EscapePs(msix)}' -ExternalLocation '{EscapePs(installDir)}' -ErrorAction Stop"))
+                if (RunPowerShellQuiet($"Add-AppxPackage -ForceUpdateFromAnyVersion -Path '{EscapePs(msix)}' -ExternalLocation '{EscapePs(installDir)}' -ErrorAction Stop")
+                    || RunPowerShellQuiet($"Add-AppxPackage -Path '{EscapePs(msix)}' -ExternalLocation '{EscapePs(installDir)}' -ErrorAction Stop"))
                     return true;
             }
             if (File.Exists(manifest))

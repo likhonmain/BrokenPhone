@@ -46,6 +46,9 @@ public sealed class ClipboardSyncEngine
     private readonly ConcurrentDictionary<string, IncomingImageAssembly> _inFlightImages = new();
     private readonly object _guardLock = new();
     private readonly LinkedList<SyncedClipEntry> _history = new();
+    private readonly Queue<string> _recentIncomingClipIds = new();
+    private readonly HashSet<string> _recentIncomingClipIdSet = new(StringComparer.Ordinal);
+    private const int MaxDedupClipIds = 64;
 
     private string _lastRemoteHash = "";
     private DateTime _lastRemoteHashUtc = DateTime.MinValue;
@@ -130,7 +133,7 @@ public sealed class ClipboardSyncEngine
         };
 
         var pkt = BmicPacket.CreateJson(PacketType.ClipText, payload, NextSeq());
-        bool sent = await _orchestrator.SendReliableToPeerAsync(null, pkt).ConfigureAwait(false);
+        bool sent = await _orchestrator.SendClipboardTextToPeerAsync(null, pkt).ConfigureAwait(false);
         if (sent)
         {
             var entry = new SyncedClipEntry
@@ -233,16 +236,31 @@ public sealed class ClipboardSyncEngine
                 string hash = string.IsNullOrWhiteSpace(p.Sha256)
                     ? ComputeSha256(Encoding.UTF8.GetBytes(p.Text))
                     : p.Sha256;
+                string clipId = string.IsNullOrWhiteSpace(p.ClipId) ? Guid.NewGuid().ToString("N")[..12] : p.ClipId;
 
                 lock (_guardLock)
                 {
+                    // Idempotent dedup for dual-lane (UDP fast-path + TCP reliable) delivery:
+                    // ignore second copy of the same clipId or identical content arriving within 2.5s.
+                    if (!string.IsNullOrWhiteSpace(p.ClipId) && _recentIncomingClipIdSet.Contains(p.ClipId))
+                        return;
+                    if (string.Equals(_lastRemoteHash, hash, StringComparison.OrdinalIgnoreCase) &&
+                        (DateTime.UtcNow - _lastRemoteHashUtc).TotalSeconds < 2.5)
+                    {
+                        if (!string.IsNullOrWhiteSpace(p.ClipId))
+                            RememberIncomingClipIdLocked(p.ClipId);
+                        return;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(p.ClipId))
+                        RememberIncomingClipIdLocked(p.ClipId);
                     _lastRemoteHash = hash;
                     _lastRemoteHashUtc = DateTime.UtcNow;
                 }
 
                 PushHistory(new SyncedClipEntry
                 {
-                    ClipId = string.IsNullOrWhiteSpace(p.ClipId) ? Guid.NewGuid().ToString("N")[..12] : p.ClipId,
+                    ClipId = clipId,
                     Kind = LooksLikeUrl(p.Text) ? ClipItemKind.Link : ClipItemKind.Text,
                     Direction = "Phone → PC",
                     Preview = MakeTextPreview(p.Text),
@@ -329,6 +347,19 @@ public sealed class ClipboardSyncEngine
                     RemoteImageReceived?.Invoke(fullBytes, done.Meta.MimeType);
                 }
                 break;
+            }
+        }
+    }
+
+    private void RememberIncomingClipIdLocked(string clipId)
+    {
+        if (_recentIncomingClipIdSet.Add(clipId))
+        {
+            _recentIncomingClipIds.Enqueue(clipId);
+            while (_recentIncomingClipIds.Count > MaxDedupClipIds)
+            {
+                var oldest = _recentIncomingClipIds.Dequeue();
+                _recentIncomingClipIdSet.Remove(oldest);
             }
         }
     }

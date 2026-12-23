@@ -54,19 +54,33 @@ class ClipboardSyncManager(
         val createdMs: Long = System.currentTimeMillis()
     )
 
+    private data class PendingOutboundText(
+        val text: String,
+        val hash: String,
+        val isSensitive: Boolean,
+        val createdMs: Long = System.currentTimeMillis()
+    )
+
     companion object {
         const val FILE_PROVIDER_AUTHORITY = "com.likhon.brokenphone.fileprovider"
         private const val MAX_CLIP_CACHE_FILES = 8
+        private const val MAX_DEDUP_CLIP_IDS = 64
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "BrokenPhone-ClipIO").apply { isDaemon = true }
+    // Separate text and image executors so a large screenshot decode/upload NEVER stalls instant text sync!
+    private val textExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "BrokenPhone-ClipTextIO").apply { isDaemon = true }
+    }
+    private val imageExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "BrokenPhone-ClipImgIO").apply { isDaemon = true }
     }
     private val clipManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     private val clipCacheDir = File(context.cacheDir, "clip_cache").apply { mkdirs() }
     private val inFlightImages = ConcurrentHashMap<String, ImageAssembly>()
     private val guardLock = Any()
+    private val recentIncomingClipIds = ArrayDeque<String>()
+    private val recentIncomingClipIdSet = HashSet<String>()
 
     @Volatile private var listening = false
     @Volatile private var suppressLocalUntilMs = 0L
@@ -74,6 +88,7 @@ class ClipboardSyncManager(
     @Volatile private var lastRemoteHashMs = 0L
     @Volatile private var lastSentHash = ""
     @Volatile private var lastSentHashMs = 0L
+    @Volatile private var pendingOutbound: PendingOutboundText? = null
 
     private val _history = MutableStateFlow<List<SyncedClipItem>>(emptyList())
     val history: StateFlow<List<SyncedClipItem>> = _history
@@ -82,7 +97,7 @@ class ClipboardSyncManager(
         if (!prefs.masterEnabled || !prefs.clipboardEnabled) return@OnPrimaryClipChangedListener
         val now = System.currentTimeMillis()
         if (now < suppressLocalUntilMs) return@OnPrimaryClipChangedListener
-        ioExecutor.execute { readAndPushLocalClipboard() }
+        textExecutor.execute { readAndPushLocalClipboard(force = false, allowRetry = true) }
     }
 
     fun start() {
@@ -130,15 +145,41 @@ class ClipboardSyncManager(
 
     /** Manually syncs the current Android clipboard (useful on non-root devices as a 1-tap button). */
     fun pushCurrentClipboardNow() {
-        ioExecutor.execute { readAndPushLocalClipboard(force = true) }
+        textExecutor.execute { readAndPushLocalClipboard(force = true, allowRetry = false) }
     }
 
-    private fun readAndPushLocalClipboard(force: Boolean = false) {
+    /** Flushes a short-lived pending text clip if one was copied during a brief reconnect window. */
+    fun flushPendingIfAny() {
+        val pending = pendingOutbound ?: return
+        if (System.currentTimeMillis() - pending.createdMs > 8_000L) {
+            pendingOutbound = null
+            return
+        }
+        if (!prefs.masterEnabled || !prefs.clipboardEnabled || !transport.isConnected) return
+        textExecutor.execute {
+            val cur = pendingOutbound ?: return@execute
+            if (System.currentTimeMillis() - cur.createdMs > 8_000L) {
+                pendingOutbound = null
+                return@execute
+            }
+            if (dispatchLocalText(cur.text, cur.hash, cur.isSensitive)) {
+                if (pendingOutbound === cur) pendingOutbound = null
+            }
+        }
+    }
+
+    private fun readAndPushLocalClipboard(force: Boolean = false, allowRetry: Boolean = false) {
         if (!prefs.masterEnabled || !prefs.clipboardEnabled) return
-        if (!transport.isConnected) return
         try {
-            val clip = clipManager.primaryClip ?: return
-            if (clip.itemCount <= 0) return
+            val clip = clipManager.primaryClip
+            if (clip == null || clip.itemCount <= 0) {
+                if (allowRetry) {
+                    mainHandler.postDelayed({
+                        textExecutor.execute { readAndPushLocalClipboard(force = force, allowRetry = false) }
+                    }, 120L)
+                }
+                return
+            }
 
             val desc = clip.description
             val isSensitive = isClipSensitive(desc)
@@ -146,61 +187,85 @@ class ClipboardSyncManager(
 
             val item = clip.getItemAt(0)
 
-            // 1) Check image URI first (e.g., copied screenshot or photo)
+            // 1) Check image URI first (e.g., copied screenshot or photo) — offload heavy image work to imageExecutor
             val uri = item.uri
             if (uri != null && prefs.clipSyncImages) {
                 val mime = context.contentResolver.getType(uri)
                     ?: (0 until desc.mimeTypeCount).map { desc.getMimeType(it) }.firstOrNull { it.startsWith("image/") }
                     ?: ""
                 if (mime.startsWith("image/")) {
-                    sendImageUri(uri, mime, isSensitive, force)
+                    if (transport.isConnected) {
+                        imageExecutor.execute { sendImageUri(uri, mime, isSensitive, force) }
+                    }
                     return
                 }
             }
 
             // 2) Plain Text / URL
-            val text = item.coerceToText(context)?.toString() ?: return
-            if (text.isEmpty()) return
+            val text = item.coerceToText(context)?.toString()
+            if (text.isNullOrEmpty()) {
+                if (allowRetry) {
+                    mainHandler.postDelayed({
+                        textExecutor.execute { readAndPushLocalClipboard(force = force, allowRetry = false) }
+                    }, 120L)
+                }
+                return
+            }
             val bounded = if (text.length > 512 * 1024) text.substring(0, 512 * 1024) else text
             val hash = sha256Hex(bounded.toByteArray(Charsets.UTF_8))
             if (!force && isSuppressedEcho(hash)) return
 
-            synchronized(guardLock) {
-                lastSentHash = hash
-                lastSentHashMs = System.currentTimeMillis()
+            if (!transport.isConnected) {
+                pendingOutbound = PendingOutboundText(bounded, hash, isSensitive)
+                return
             }
 
-            val clipId = UUID.randomUUID().toString().replace("-", "").take(12)
-            val json = JSONObject()
-                .put("clipId", clipId)
-                .put("sha256", hash)
-                .put("originDeviceId", prefs.deviceId)
-                .put("text", bounded)
-                .put("isSensitive", isSensitive)
-                .put("timestampUtcMs", System.currentTimeMillis())
-
-            val pkt = BmicPacket.createJson(ProtocolConstants.TYPE_CLIP_TEXT, json, transport.nextSequence())
-            if (transport.sendReliablePacket(pkt)) {
-                val isLink = looksLikeUrl(bounded)
-                pushHistory(
-                    SyncedClipItem(
-                        clipId = clipId,
-                        kind = if (isLink) "LINK" else "TEXT",
-                        direction = "Phone → PC",
-                        preview = makePreview(bounded),
-                        fullText = bounded,
-                        byteSize = bounded.toByteArray(Charsets.UTF_8).size
-                    )
-                )
-                ToastHelper.showSyncToast(
-                    context,
-                    prefs,
-                    if (isLink) "Link synced to PC ✓" else "Clipboard synced to PC ✓"
-                )
+            if (dispatchLocalText(bounded, hash, isSensitive)) {
+                pendingOutbound = null
+            } else {
+                pendingOutbound = PendingOutboundText(bounded, hash, isSensitive)
             }
         } catch (t: Throwable) {
             Log.d("BrokenPhone", "Clipboard read skipped: ${t.message}")
         }
+    }
+
+    private fun dispatchLocalText(bounded: String, hash: String, isSensitive: Boolean): Boolean {
+        synchronized(guardLock) {
+            lastSentHash = hash
+            lastSentHashMs = System.currentTimeMillis()
+        }
+
+        val clipId = UUID.randomUUID().toString().replace("-", "").take(12)
+        val json = JSONObject()
+            .put("clipId", clipId)
+            .put("sha256", hash)
+            .put("originDeviceId", prefs.deviceId)
+            .put("text", bounded)
+            .put("isSensitive", isSensitive)
+            .put("timestampUtcMs", System.currentTimeMillis())
+
+        val pkt = BmicPacket.createJson(ProtocolConstants.TYPE_CLIP_TEXT, json, transport.nextSequence())
+        if (transport.sendClipboardTextPacket(pkt)) {
+            val isLink = looksLikeUrl(bounded)
+            pushHistory(
+                SyncedClipItem(
+                    clipId = clipId,
+                    kind = if (isLink) "LINK" else "TEXT",
+                    direction = "Phone → PC",
+                    preview = makePreview(bounded),
+                    fullText = bounded,
+                    byteSize = bounded.toByteArray(Charsets.UTF_8).size
+                )
+            )
+            ToastHelper.showSyncToast(
+                context,
+                prefs,
+                if (isLink) "Link synced to PC ✓" else "Clipboard synced to PC ✓"
+            )
+            return true
+        }
+        return false
     }
 
     private fun sendImageUri(uri: android.net.Uri, mime: String, isSensitive: Boolean, force: Boolean) {
@@ -242,6 +307,10 @@ class ClipboardSyncManager(
                 .put("totalChunks", totalChunks)
                 .put("isSensitive", isSensitive)
                 .put("timestampUtcMs", System.currentTimeMillis())
+
+            if (!transport.ensureDataLaneReady()) {
+                return
+            }
 
             if (!transport.sendReliablePacket(BmicPacket.createJson(ProtocolConstants.TYPE_CLIP_IMAGE_META, meta, transport.nextSequence()))) {
                 return
@@ -288,13 +357,24 @@ class ClipboardSyncManager(
                 if (j.optBoolean("isSensitive", false) && prefs.clipIgnoreSensitive) return
 
                 val hash = j.optString("sha256", "").ifBlank { sha256Hex(text.toByteArray(Charsets.UTF_8)) }
-                val clipId = j.optString("clipId", "").ifBlank { UUID.randomUUID().toString().take(12) }
+                val rawClipId = j.optString("clipId", "")
+                val clipId = rawClipId.ifBlank { UUID.randomUUID().toString().take(12) }
 
+                val now = System.currentTimeMillis()
                 synchronized(guardLock) {
+                    // Idempotent dedup for dual-lane (UDP fast-path + TCP reliable) delivery from PC
+                    if (rawClipId.isNotBlank() && recentIncomingClipIdSet.contains(rawClipId)) return
+                    if (lastRemoteHash.equals(hash, ignoreCase = true) && (now - lastRemoteHashMs) < 2500L) {
+                        if (rawClipId.isNotBlank()) rememberIncomingClipIdLocked(rawClipId)
+                        return
+                    }
+                    if (rawClipId.isNotBlank()) rememberIncomingClipIdLocked(rawClipId)
                     lastRemoteHash = hash
-                    lastRemoteHashMs = System.currentTimeMillis()
+                    lastRemoteHashMs = now
                 }
-                suppressLocalUntilMs = System.currentTimeMillis() + 1800L
+                // Short 150ms binder-echo guard; exact SHA-256 isSuppressedEcho() handles 3s loop prevention
+                // so copying DIFFERENT text on the phone 300ms after a PC copy syncs immediately!
+                suppressLocalUntilMs = now + 150L
 
                 mainHandler.post {
                     try {
@@ -371,7 +451,7 @@ class ClipboardSyncManager(
                         lastRemoteHash = actualHash
                         lastRemoteHashMs = System.currentTimeMillis()
                     }
-                    suppressLocalUntilMs = System.currentTimeMillis() + 1800L
+                    suppressLocalUntilMs = System.currentTimeMillis() + 250L
 
                     val cachedFile = writeRollingClipCache(done.clipId, fullBytes, done.mimeType) ?: return
                     mainHandler.post {
@@ -417,6 +497,16 @@ class ClipboardSyncManager(
             file
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    private fun rememberIncomingClipIdLocked(clipId: String) {
+        if (recentIncomingClipIdSet.add(clipId)) {
+            recentIncomingClipIds.addLast(clipId)
+            while (recentIncomingClipIds.size > MAX_DEDUP_CLIP_IDS) {
+                val oldest = recentIncomingClipIds.removeFirst()
+                recentIncomingClipIdSet.remove(oldest)
+            }
         }
     }
 

@@ -475,4 +475,182 @@ public class EcosystemTests
             if (File.Exists(tempFile)) File.Delete(tempFile);
         }
     }
+
+    [Fact]
+    public async Task ClipboardDualLane_UdpFastPathAndDedup_DeliversOnceWithoutDelay()
+    {
+        var cfg = new AppConfig
+        {
+            DisablePersistence = true,
+            MasterEnabled = true,
+            UdpPort = 49260,
+            TcpPort = 49261,
+            FilePort = 49263,
+            EnableBleBeacon = false,
+            EnableBluetoothRfcomm = false,
+            EnableUsbAdbBridge = false,
+            EnableLanDiscovery = false
+        };
+
+        using var orch = new TransportOrchestrator(cfg);
+        var clipEngine = new ClipboardSyncEngine(orch);
+        await orch.StartAsync(headless: true);
+
+        // Connect primary UDP ONLY (simulate TCP DATA lane momentarily down / reconnecting)
+        using var udp = new UdpClient(0);
+        var serverEp = new IPEndPoint(IPAddress.Loopback, cfg.UdpPort);
+        await udp.SendAsync(BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+        {
+            DeviceId = "oneplus-dual",
+            DeviceName = "OnePlus 15",
+            Transport = "LAN",
+            Channel = "PRIMARY"
+        }, seq: 1).Serialize(), serverEp);
+        _ = await udp.ReceiveAsync();
+
+        // 1) PC -> Phone small text must deliver immediately over warm UDP even while TCP DATA lane is absent!
+        Assert.True(await clipEngine.SendLocalTextAsync("instant-over-udp-123"));
+        BmicPacket? gotClip = null;
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < deadline && gotClip == null)
+        {
+            using var cts = new CancellationTokenSource(1000);
+            var rx = await udp.ReceiveAsync(cts.Token);
+            if (BmicPacket.TryParse(rx.Buffer, out var p) && p?.Type == PacketType.ClipText)
+                gotClip = p;
+        }
+        Assert.NotNull(gotClip);
+        Assert.Equal("instant-over-udp-123", gotClip!.DeserializeJson<ClipTextPayload>()!.Text);
+
+        // 2) Connect TCP DATA lane, then send exact same ClipText over BOTH UDP and TCP:
+        //    RemoteTextReceived and History must fire ONCE (zero duplicates!).
+        using var dataTcp = new TcpClient();
+        await dataTcp.ConnectAsync(IPAddress.Loopback, cfg.TcpPort);
+        var dataStream = dataTcp.GetStream();
+        await dataStream.WriteAsync(BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+        {
+            DeviceId = "oneplus-dual",
+            DeviceName = "OnePlus 15",
+            Transport = "LAN",
+            Channel = "DATA"
+        }, seq: 2).Serialize());
+        _ = await BmicPacket.ReadFromStreamAsync(dataStream, CancellationToken.None);
+
+        int receivedCount = 0;
+        var firstReceived = new TaskCompletionSource<string>();
+        clipEngine.RemoteTextReceived += txt =>
+        {
+            Interlocked.Increment(ref receivedCount);
+            firstReceived.TrySetResult(txt);
+        };
+
+        var dualPayload = new ClipTextPayload
+        {
+            ClipId = "dedup-clip-01",
+            Sha256 = ClipboardSyncEngine.ComputeSha256(Encoding.UTF8.GetBytes("hello from phone dual lane")),
+            OriginDeviceId = "oneplus-dual",
+            Text = "hello from phone dual lane",
+            TimestampUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
+        byte[] pktBytes = BmicPacket.CreateJson(PacketType.ClipText, dualPayload, seq: 3).Serialize();
+
+        await udp.SendAsync(pktBytes, pktBytes.Length, serverEp);
+        await dataStream.WriteAsync(pktBytes);
+        await dataStream.FlushAsync();
+
+        string text = await firstReceived.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("hello from phone dual lane", text);
+        await Task.Delay(150);
+        Assert.Equal(1, receivedCount);
+        Assert.Single(clipEngine.GetHistorySnapshot().Where(h => h.ClipId == "dedup-clip-01"));
+    }
+
+    [Fact]
+    public async Task FileTransfer_SelfHealsMissingFileLane_ViaUrgentPingFlags()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"bp_heal_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        string srcFile = Path.Combine(tempRoot, "quick_drop.txt");
+        await File.WriteAllTextAsync(srcFile, "Self-healed file drop payload!");
+
+        try
+        {
+            var cfg = new AppConfig
+            {
+                DisablePersistence = true,
+                MasterEnabled = true,
+                UdpPort = 49270,
+                TcpPort = 49271,
+                FilePort = 49273,
+                EnableBleBeacon = false,
+                EnableBluetoothRfcomm = false,
+                EnableUsbAdbBridge = false,
+                EnableLanDiscovery = false
+            };
+
+            using var orch = new TransportOrchestrator(cfg);
+            using var fileEngine = new FileTransferEngine(orch, Path.Combine(tempRoot, "Staging"));
+            await orch.StartAsync(headless: true);
+
+            // Connect primary UDP ONLY (no FILE/DATA TCP lane attached yet)
+            using var udp = new UdpClient(0);
+            var serverEp = new IPEndPoint(IPAddress.Loopback, cfg.UdpPort);
+            await udp.SendAsync(BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+            {
+                DeviceId = "oneplus-heal",
+                DeviceName = "OnePlus 15",
+                Transport = "LAN",
+                Channel = "PRIMARY"
+            }, seq: 1).Serialize(), serverEp);
+            _ = await udp.ReceiveAsync();
+
+            // Start PC -> Phone send while FILE lane is missing
+            var sendTask = fileEngine.SendFilesToPhoneAsync(new[] { srcFile });
+
+            // Phone should immediately receive an urgent UDP PING with LanesReported and HasFileLane == 0!
+            BmicPacket? urgentPing = null;
+            var pingDeadline = DateTime.UtcNow.AddSeconds(2);
+            while (DateTime.UtcNow < pingDeadline && urgentPing == null)
+            {
+                using var cts = new CancellationTokenSource(1000);
+                var rx = await udp.ReceiveAsync(cts.Token);
+                if (BmicPacket.TryParse(rx.Buffer, out var p) &&
+                    p?.Type == PacketType.Ping &&
+                    (p.Flags & PacketFlags.LanesReported) != 0 &&
+                    (p.Flags & PacketFlags.HasFileLane) == 0)
+                {
+                    urgentPing = p;
+                }
+            }
+            Assert.NotNull(urgentPing);
+
+            // Phone reacts by dialing TCP FILE lane -> pending SendFilesToPhoneAsync completes cleanly!
+            using var fileTcp = new TcpClient();
+            await fileTcp.ConnectAsync(IPAddress.Loopback, cfg.FilePort);
+            var stream = fileTcp.GetStream();
+            await stream.WriteAsync(BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+            {
+                DeviceId = "oneplus-heal",
+                DeviceName = "OnePlus 15",
+                Transport = "LAN",
+                Channel = "FILE"
+            }, seq: 2).Serialize());
+            var ack = await BmicPacket.ReadFromStreamAsync(stream, CancellationToken.None);
+            Assert.Equal(PacketType.HelloAck, ack!.Type);
+
+            var offer = await BmicPacket.ReadFromStreamAsync(stream, CancellationToken.None);
+            var chunk = await BmicPacket.ReadFromStreamAsync(stream, CancellationToken.None);
+            var complete = await BmicPacket.ReadFromStreamAsync(stream, CancellationToken.None);
+            Assert.Equal(PacketType.FileOffer, offer!.Type);
+            Assert.Equal(PacketType.FileChunk, chunk!.Type);
+            Assert.Equal(PacketType.FileComplete, complete!.Type);
+
+            var (ok, msg) = await sendTask.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.True(ok, msg);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

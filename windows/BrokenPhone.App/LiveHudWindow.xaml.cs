@@ -75,12 +75,16 @@ public partial class LiveHudWindow : Window
             }
         };
 
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            NativeMethods.DetachOwnerAndEnforceTopmost(hwnd);
+        };
+
         Loaded += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            int ex = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
-            NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE,
-                ex | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
+            NativeMethods.DetachOwnerAndEnforceTopmost(hwnd);
 
             if (_orchestrator.Config.HudLeft is double savedLeft && !double.IsNaN(savedLeft) &&
                 _orchestrator.Config.HudTop is double savedTop && !double.IsNaN(savedTop))
@@ -121,7 +125,14 @@ public partial class LiveHudWindow : Window
         SubText.Text = subtitle;
         for (int i = 0; i < _barTarget.Length; i++)
             _barTarget[i] = state == MicIndicatorState.Live ? 0.35 + (i % 3) * 0.2 : 0.12;
-        if (!IsVisible) Show();
+        bool wasHidden = !IsVisible;
+        if (wasHidden)
+        {
+            Show();
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero && !NativeMethods.IsForegroundExclusiveFullscreen(hwnd) && NativeMethods.IsBuriedBehindNormalWindow(hwnd))
+                NativeMethods.ForceRefreshTopmostNoActivate(hwnd);
+        }
     }
 
     public void Update(LiveTelemetrySnapshot snap)
@@ -141,7 +152,14 @@ public partial class LiveHudWindow : Window
             return;
         }
 
-        if (!IsVisible) Show();
+        bool wasHidden = !IsVisible;
+        if (wasHidden)
+        {
+            Show();
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero && !NativeMethods.IsForegroundExclusiveFullscreen(hwnd) && NativeMethods.IsBuriedBehindNormalWindow(hwnd))
+                NativeMethods.ForceRefreshTopmostNoActivate(hwnd);
+        }
         _lastState = snap.IndicatorState;
         ApplyVisualTone(snap.IndicatorState);
 

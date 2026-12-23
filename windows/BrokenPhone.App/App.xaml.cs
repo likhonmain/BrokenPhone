@@ -41,6 +41,15 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
         NativeMethods.SetProcessAppUserModelId();
 
+        // Fast non-UI installer post-hook: repairs Taskbar pins, Start Menu/Desktop/SendTo shortcuts,
+        // HKCU Run & Explorer context menu paths, Sparse MSIX ExternalLocation, and legacy AppData leftovers.
+        if (e.Args.Any(a => a.Equals("--repair-integration", StringComparison.OrdinalIgnoreCase)))
+        {
+            RunPostInstallIntegrationRepair();
+            Shutdown(0);
+            return;
+        }
+
         DispatcherUnhandledException += (_, args) =>
         {
             args.Handled = true;
@@ -163,6 +172,13 @@ public partial class App : System.Windows.Application
         {
             if (_orchestrator.Config.ClipShowSyncBanner)
                 _hudWindow.ShowQuickBanner("Clipboard Synced", msg, MicIndicatorState.Standby, 1500);
+        };
+        _clipBridge.ClipboardLockContentionDetected += blocker =>
+        {
+            _tray?.ShowAlertToast(
+                "Clipboard Locked by Another App",
+                $"'{blocker}' is holding the Windows clipboard lock. Retrying automatically...",
+                isError: true);
         };
 
         // Wire Phone -> PC smart action routing!
@@ -310,6 +326,46 @@ public partial class App : System.Windows.Application
         });
     }
 
+    private static void RunPostInstallIntegrationRepair()
+    {
+        try
+        {
+            if (AppConfig.IsPortableMode) return;
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath)) return;
+            string installDir = Path.GetFullPath(Path.GetDirectoryName(exePath) ?? "")
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            var config = AppConfig.Load();
+            NativeMethods.RepairInstalledShortcuts(exePath, removeDuplicateUserShortcuts: true);
+            if (config.StartWithWindows)
+                NativeMethods.SetStartWithWindows(true);
+            if (config.EnableContextMenuIntegration)
+                ShellIntegrationService.SetExplorerContextMenu(true, exePath, synchronousSparseMsix: true);
+
+            // Clean any leftover legacy per-user AppData install directory & ARP keys (strictly only when different from current installDir)
+            try
+            {
+                string legacyDir = Path.GetFullPath(Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Programs",
+                    "BrokenPhone")).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+                if (!string.Equals(legacyDir, installDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (Directory.Exists(legacyDir))
+                    {
+                        try { Directory.Delete(legacyDir, recursive: true); } catch { }
+                    }
+                    try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}_is1", false); } catch { }
+                    try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\BrokenPhone", false); } catch { }
+                }
+            }
+            catch { }
+        }
+        catch { }
+    }
+
     private static List<string> ParseSendArgs(string[] args)
     {
         var paths = new List<string>();
@@ -355,7 +411,10 @@ public partial class App : System.Windows.Application
         if (e.Mode == PowerModes.Suspend)
             _orchestrator?.HandlePcSuspend();
         else if (e.Mode == PowerModes.Resume)
+        {
             _orchestrator?.HandlePcResume();
+            Dispatcher.BeginInvoke(() => _edgePortal?.ApplyConfigLayout());
+        }
     }
 
     private void ToggleDashboard()

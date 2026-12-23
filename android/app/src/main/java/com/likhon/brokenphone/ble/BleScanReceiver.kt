@@ -26,7 +26,10 @@ class BleScanReceiver : BroadcastReceiver() {
         val best = results.mapNotNull { BleBeaconParser.parse(it) }.firstOrNull { it.pcEnabled } ?: return
 
         if (best.lanIp.isNotBlank()) {
-            prefs.pcLanIp = best.lanIp
+            prefs.rememberPcLanIp(best.lanIp)
+            if (prefs.pcLanIp.isBlank()) {
+                prefs.pcLanIp = best.lanIp
+            }
             prefs.udpPort = best.udpPort
         }
 

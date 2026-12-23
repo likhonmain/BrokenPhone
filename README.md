@@ -21,15 +21,15 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v2.0.1-0A84FF?style=flat-square" alt="Version v2.0.1" />
+  <img src="https://img.shields.io/badge/Version-v2.0.3-0A84FF?style=flat-square" alt="Version v2.0.3" />
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(.NET%208)-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Android-10%20%E2%80%93%2016%20(Root%20%2B%20Non--Root)-30D158?style=flat-square&logo=android&logoColor=white" alt="Android 10-16" />
-  <img src="https://img.shields.io/badge/Tests-34%20%2F%2034%20Passing-22A847?style=flat-square" alt="34/34 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-40%20%2F%2040%20Passing-22A847?style=flat-square" alt="40/40 Tests Passing" />
   <img src="https://img.shields.io/badge/Audio-Opus%2048kHz%20%2B%20FEC-F9572A?style=flat-square" alt="Opus 48 kHz + FEC" />
 </p>
 
 <p>
-  <a href="https://github.com/likhonmain/BrokenPhone/releases/latest"><b>⬇️ Download Windows &amp; Android (v2.0.1)</b></a>
+  <a href="https://github.com/likhonmain/BrokenPhone/releases/latest"><b>⬇️ Download Windows &amp; Android (v2.0.3)</b></a>
   &nbsp;&bull;&nbsp;
   <a href="#-visual-tour"><b>🖼️ Screenshots</b></a>
   &nbsp;&bull;&nbsp;
@@ -60,7 +60,7 @@ Daily phone-to-PC workflows on Windows are fragmented across half-working apps:
 
 **BrokenPhone** replaces all of them with one minimalist, open-source ecosystem built on top of [`BrokenMic`](https://github.com/likhonmain/BrokenMic)'s battle-tested 4-tier connectivity engine — uniting **Wireless Microphone**, **Two-Way Clipboard Sync**, and **Clutter-Free Hybrid File Transfer** with instant auto-reconnect and live two-way settings sync.
 
-| Capability | **BrokenPhone v2.0.1** | Microsoft Phone Link | OEM Device Connect | Quick Share | AudioRelay / WO Mic |
+| Capability | **BrokenPhone v2.0.3** | Microsoft Phone Link | OEM Device Connect | Quick Share | AudioRelay / WO Mic |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **On-Demand Wireless Mic** *(phone mic closed when idle)* | **✅ WASAPI + Opus 48 kHz** | ❌ No | ❌ No | ❌ No | ⚠️ Always open |
 | **Android Mic Yield** *(calls / WhatsApp never break)* | **✅ Non-Root + LSPosed** | — | — | — | ❌ Often conflicts |
@@ -168,7 +168,7 @@ On Android, files receive immediately into private staging even while locked (gi
 
 ## ⚖️ What's Included vs. What's Not
 
-Transparency matters. Here is the exact scope of **BrokenPhone v2.0.1**:
+Transparency matters. Here is the exact scope of **BrokenPhone v2.0.3**:
 
 | ✅ Included &amp; Working Today | ❌ Intentionally Not Included / Current Limitations |
 | :--- | :--- |
@@ -178,7 +178,7 @@ Transparency matters. Here is the exact scope of **BrokenPhone v2.0.1**:
 | **Hybrid Bidirectional File Transfer** with Floating Drop Card, `Ctrl+Alt+V` Smart Paste, Win11 ShellExt, Quick-Drop Dock &amp; Android System-Wide Overlay | **Windows + Android only** — no macOS, Linux, or iOS clients yet |
 | **Android 10–16 Root + Non-Root** support + 1-Tap KernelSU Next / OxygenOS optimizer + Offline QR scanner | **No folder-hierarchy zip/tree sync** — dragging a Windows folder expands and transfers its contained files; Android Share sends files only |
 | **Standard Windows Installers** (Inno Setup `.exe`, WiX `.msi`) + **Self-Contained Portable `.zip`** (`./Data` mode) | **No transport-layer TLS on raw LAN/BT sockets** — relies on trusted LAN/USB/BT pairing or Tailscale's WireGuard encryption |
-| **34 Automated Unit &amp; Integration Tests** covering protocol, audio, DSP, arbitration, config persistence &amp; two-way sync | **Platform OS prerequisites:** Virtual mic requires free one-time **VB-CABLE**; Android background clipboard auto-read needs **LSPosed/root** (non-root uses 1-tap `Sync Clip`); Win11 top-level right-click menu needs Developer Mode or 1-click local cert trust (classic `SendTo`, Edge Dock &amp; hotkeys work with zero UAC) |
+| **40 Automated Unit &amp; Integration Tests** covering protocol, audio, DSP, arbitration, config persistence, dual-lane clipboard, file-lane self-heal &amp; two-way sync | **Platform OS prerequisites:** Virtual mic requires free one-time **VB-CABLE**; Android background clipboard auto-read needs **LSPosed/root** (non-root uses 1-tap `Sync Clip`); Win11 top-level right-click menu needs Developer Mode or 1-click local cert trust (classic `SendTo`, Edge Dock &amp; hotkeys work with zero UAC) |
 
 ---
 
@@ -226,16 +226,16 @@ flowchart LR
 ## 🚀 2-Minute Quick Start
 
 ### Step 1 — Windows PC
-1. Download from the [**Latest Release (v2.0.1)**](https://github.com/likhonmain/BrokenPhone/releases/latest):
-   - **`BrokenPhone-Windows-x64-Setup.exe`** *(Recommended)* — Native Inno Setup wizard (All-Users or Per-User, Desktop + Start Menu + `SendTo`, Explorer integration, silent tray auto-start, clean uninstaller; no .NET download needed).
-   - **`BrokenPhone-Windows-x64.msi`** — Standard per-machine Windows Installer package with Repair/Modify/Remove and `msiexec` support.
+1. Download from the [**Latest Release (v2.0.3)**](https://github.com/likhonmain/BrokenPhone/releases/latest):
+   - **`BrokenPhone-Windows-x64-Setup.exe`** *(Recommended)* — Native Inno Setup wizard installing to the canonical `C:\Program Files\BrokenPhone` path (matching `.msi`), automatically migrating legacy installs, refreshing Start Menu + Desktop + Taskbar pinned + `SendTo` shortcuts &amp; Firewall rules, and launching unelevated; no .NET download needed.
+   - **`BrokenPhone-Windows-x64.msi`** — Standard per-machine Windows Installer package (`C:\Program Files\BrokenPhone`, same canonical path as `.exe`) with pre-validate stop, cross-installer migration, shortcut &amp; Firewall repair, Finish-screen launch, and `msiexec` support.
    - **`BrokenPhone-Windows-x64-Portable.zip`** — Zero-install, zero-signing self-contained portable edition (`portable.mode` keeps config &amp; staging inside `./Data`).
 2. Allow **Private &amp; Public** networks if Windows Defender Firewall prompts.
 3. *(For Wireless Mic)* Under **Microphone**, install **VB-CABLE** once (1-click) and click **Rename** to set it to **`Broken Mic`**, then select **`Broken Mic`** as your default Windows **Input** device *(keep your normal speakers/headphones as Output)*.
 4. *(Optional — Win11 Top-Level Right-Click)* Under **Files**, click **Enable** next to **Windows 11 Top-Level Menu** once to register the native COM `IExplorerCommand` menu item.
 
 ### Step 2 — Android Phone
-1. Download and install **`BrokenPhone-Android-v2.0.1.apk`** from the [**Latest Release**](https://github.com/likhonmain/BrokenPhone/releases/latest).
+1. Download and install **`BrokenPhone-Android-v2.0.3.apk`** from the [**Latest Release**](https://github.com/likhonmain/BrokenPhone/releases/latest).
 2. Open **BrokenPhone → Core**, tap **Workstation / Scan QR**, and scan the QR code shown on your PC.
 3. Grant **Display over other apps** so PC → Phone files pop up over any foreground app (instead of only inside BrokenPhone).
 4. **Root / KernelSU Next + Vector/LSPosed users *(Recommended Power Mode)*:**
@@ -266,7 +266,7 @@ flowchart LR
 
 ### One-Command Local Build
 ```powershell
-# Build Windows Release + run all 34 tests + package Setup.exe, .msi, and Portable.zip
+# Build Windows Release + run all 40 tests + package Setup.exe, .msi, and Portable.zip
 .\build-all.ps1 -Release -PublishWindows -SkipAndroid
 
 # Build Android Release APK (and optionally install via wireless ADB)
@@ -277,7 +277,7 @@ flowchart LR
 ```
 
 ### Automated Releases (GitHub Actions)
-Pushes to `main`, `v*` tags, or manual `workflow_dispatch` runs trigger [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml), which automatically builds the native Shell Extension, runs all **34 Windows tests**, packages `Setup.exe` + `.msi` + `Portable.zip`, builds the Android Release APK, generates `SHA256SUMS.txt`, and publishes to **GitHub Releases**.
+Pushes to `main`, `v*` tags, or manual `workflow_dispatch` runs trigger [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml), which automatically builds the native Shell Extension, runs all **40 Windows tests**, packages `Setup.exe` + `.msi` + `Portable.zip`, builds the Android Release APK, generates `SHA256SUMS.txt`, and publishes to **GitHub Releases**.
 
 ---
 

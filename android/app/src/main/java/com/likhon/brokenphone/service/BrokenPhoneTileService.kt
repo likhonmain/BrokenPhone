@@ -47,9 +47,9 @@ class BrokenPhoneTileService : TileService() {
         tile.label = "BrokenPhone"
         tile.subtitle = when {
             !prefs.masterEnabled -> "Off"
-            liveState.isLiveStreaming -> "LIVE (${liveState.transport.label})"
-            liveState.connected -> "Standby"
-            else -> "Armed"
+            liveState.isLiveStreaming -> "LIVE (${liveState.transportLabel})"
+            liveState.connected -> "Connected · ${liveState.transportLabel}"
+            else -> "Searching…"
         }
         tile.updateTile()
     }

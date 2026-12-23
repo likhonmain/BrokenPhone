@@ -107,9 +107,68 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("remote_tailscale_mode", true)
         set(v) = prefs.edit().putBoolean("remote_tailscale_mode", v).apply()
 
+    /** LAN interface preference when both Router Wi-Fi and Mobile Hotspot are active: WIFI_FIRST | WIFI_ONLY | HOTSPOT_FIRST */
+    var lanInterfaceMode: String
+        get() = when (prefs.getString("lan_interface_mode", "WIFI_FIRST")?.uppercase()) {
+            "WIFI_ONLY" -> "WIFI_ONLY"
+            "HOTSPOT_FIRST" -> "HOTSPOT_FIRST"
+            else -> "WIFI_FIRST"
+        }
+        set(v) {
+            val clean = when (v.trim().uppercase()) {
+                "WIFI_ONLY" -> "WIFI_ONLY"
+                "HOTSPOT_FIRST" -> "HOTSPOT_FIRST"
+                else -> "WIFI_FIRST"
+            }
+            prefs.edit().putString("lan_interface_mode", clean).apply()
+        }
+
     var pcLanIp: String
         get() = prefs.getString("pc_lan_ip", "") ?: ""
-        set(v) = prefs.edit().putString("pc_lan_ip", v.trim()).apply()
+        set(v) {
+            val clean = v.trim()
+            prefs.edit().putString("pc_lan_ip", clean).apply()
+            if (clean.isNotBlank()) rememberPcLanIp(clean)
+        }
+
+    var recentPcLanIps: List<String>
+        get() {
+            val raw = prefs.getString("recent_pc_lan_ips", null)
+            val out = mutableListOf<String>()
+            if (!raw.isNullOrBlank()) {
+                try {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim()
+                        if (s.isNotBlank() && !out.contains(s)) out.add(s)
+                    }
+                } catch (_: Throwable) {}
+            }
+            val primary = prefs.getString("pc_lan_ip", "")?.trim().orEmpty()
+            if (primary.isNotBlank() && !out.contains(primary)) out.add(0, primary)
+            return out
+        }
+        set(list) {
+            val arr = JSONArray()
+            list.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(6).forEach { arr.put(it) }
+            prefs.edit().putString("recent_pc_lan_ips", arr.toString()).apply()
+        }
+
+    fun rememberPcLanIp(ip: String) {
+        val clean = ip.trim()
+        if (clean.isBlank() || clean == "127.0.0.1" || clean.contains(':')) return
+        val parts = clean.split('.')
+        if (parts.size != 4) return
+        val a = parts[0].toIntOrNull() ?: return
+        val b = parts[1].toIntOrNull() ?: return
+        if (a == 100 && b in 64..127) return // Tailscale IP belongs in pcTailscaleIp
+        if (a == 169 && b == 254) return // APIPA
+        val current = recentPcLanIps.toMutableList()
+        if (current.firstOrNull() == clean) return
+        current.removeAll { it == clean }
+        current.add(0, clean)
+        recentPcLanIps = current.take(6)
+    }
 
     var pcTailscaleIp: String
         get() = prefs.getString("pc_tailscale_ip", "") ?: ""
@@ -118,6 +177,73 @@ class PrefsManager(context: Context) {
     var pcBtMac: String
         get() = prefs.getString("pc_bt_mac", "") ?: ""
         set(v) = prefs.edit().putString("pc_bt_mac", v.trim().uppercase()).apply()
+
+    var pcLanMac: String
+        get() = normalizeLanMac(prefs.getString("pc_lan_mac", "") ?: "")
+        set(v) {
+            val clean = normalizeLanMac(v)
+            if (clean.isNotBlank()) prefs.edit().putString("pc_lan_mac", clean).apply()
+        }
+
+    fun normalizeLanMac(raw: String): String {
+        val clean = raw.trim().replace('-', ':').uppercase()
+        if (!LAN_MAC_REGEX.matches(clean)) return ""
+        if (clean == "00:00:00:00:00:00" || clean == "FF:FF:FF:FF:FF:FF") return ""
+        val firstOctet = clean.substring(0, 2).toIntOrNull(16) ?: return ""
+        if ((firstOctet and 1) != 0) return "" // reject multicast MAC
+        return clean
+    }
+
+    fun rememberPcLanMac(ip: String, mac: String) {
+        val cleanMac = normalizeLanMac(mac)
+        if (cleanMac.isBlank()) return
+        val cleanIp = ip.trim()
+        val editor = prefs.edit().putString("pc_lan_mac", cleanMac)
+        if (isStorableLanIpv4(cleanIp)) {
+            val mapObj = try {
+                JSONObject(prefs.getString("pc_lan_mac_by_ip", "{}") ?: "{}")
+            } catch (_: Throwable) {
+                JSONObject()
+            }
+            mapObj.put(cleanIp, cleanMac)
+            // Keep cache compact (at most 8 IP -> MAC entries)
+            val keys = mutableListOf<String>()
+            val it = mapObj.keys()
+            while (it.hasNext()) keys.add(it.next())
+            while (keys.size > 8) {
+                val oldest = keys.removeAt(0)
+                if (oldest != cleanIp) mapObj.remove(oldest)
+            }
+            editor.putString("pc_lan_mac_by_ip", mapObj.toString())
+        }
+        editor.apply()
+    }
+
+    fun getPcLanMacForIp(ip: String): String {
+        val cleanIp = ip.trim()
+        if (cleanIp.isBlank()) return ""
+        try {
+            val mapObj = JSONObject(prefs.getString("pc_lan_mac_by_ip", "{}") ?: "{}")
+            val exact = normalizeLanMac(mapObj.optString(cleanIp, ""))
+            if (exact.isNotBlank()) return exact
+        } catch (_: Throwable) {}
+        return if (cleanIp == pcLanIp) pcLanMac else ""
+    }
+
+    private fun isStorableLanIpv4(ip: String): Boolean {
+        if (ip.isBlank() || ip == "127.0.0.1" || ip.contains(':')) return false
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        val c = parts[2].toIntOrNull() ?: return false
+        val d = parts[3].toIntOrNull() ?: return false
+        if (a !in 1..223 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        if (a == 127) return false
+        if (a == 169 && b == 254) return false
+        if (a == 100 && b in 64..127) return false
+        return true
+    }
 
     var pcName: String
         get() = prefs.getString("pc_name", "") ?: ""
@@ -253,6 +379,7 @@ class PrefsManager(context: Context) {
         return try {
             val obj = JSONObject(jsonStr.trim())
             val lan = obj.optString("lanIp", "")
+            val lanMac = normalizeLanMac(obj.optString("lanMac", ""))
             val ts = obj.optString("tailscaleIp", "")
             val bt = obj.optString("btMac", "")
             val name = obj.optString("pcName", "")
@@ -261,6 +388,7 @@ class PrefsManager(context: Context) {
             val fileP = obj.optInt("filePort", ProtocolConstants.DEFAULT_FILE_PORT)
             prefs.edit().apply {
                 if (lan.isNotBlank()) putString("pc_lan_ip", lan)
+                if (lanMac.isNotBlank()) putString("pc_lan_mac", lanMac)
                 if (ts.isNotBlank()) putString("pc_tailscale_ip", ts)
                 if (bt.isNotBlank()) putString("pc_bt_mac", bt.uppercase())
                 if (name.isNotBlank()) putString("pc_name", name)
@@ -269,9 +397,15 @@ class PrefsManager(context: Context) {
                 putInt("file_port", fileP)
                 apply()
             }
+            if (lan.isNotBlank()) rememberPcLanIp(lan)
+            if (lanMac.isNotBlank()) rememberPcLanMac(lan, lanMac)
             true
         } catch (_: Throwable) {
             false
         }
+    }
+
+    companion object {
+        private val LAN_MAC_REGEX = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
     }
 }

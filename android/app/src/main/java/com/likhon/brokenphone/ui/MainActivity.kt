@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
 
             BrokenPhoneTheme(themeId = localTheme, fontId = localFont, accentHex = localAccent) {
                 val p = LocalBpPalette.current
-                SideEffect {
+                LaunchedEffect(p.isLight) {
                     if (p.isLight) {
                         enableEdgeToEdge(
                             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -288,6 +288,22 @@ class MainActivity : ComponentActivity() {
             prefs.featureSyncRevision = maxOf(System.currentTimeMillis(), prefs.featureSyncRevision + 1L)
             uiRefreshNonce++
         }
+    }
+
+    private fun applyLanInterfaceMode(mode: String) {
+        val svc = BrokenPhoneService.instance
+        if (svc != null) {
+            svc.setLanInterfaceMode(mode)
+        } else {
+            prefs.lanInterfaceMode = mode
+            uiRefreshNonce++
+        }
+        val msg = when (mode) {
+            "WIFI_ONLY" -> "LAN priority: Wi-Fi Only ✓"
+            "HOTSPOT_FIRST" -> "LAN priority: Hotspot First ✓"
+            else -> "LAN priority: Wi-Fi First ✓"
+        }
+        ToastHelper.showNow(this, msg)
     }
 
     private fun applySyncedSetting(
@@ -608,17 +624,20 @@ class MainActivity : ComponentActivity() {
         val p = LocalBpPalette.current
         val tsEnabled = if (BrokenPhoneService.instance != null) state.remoteMode else prefs.remoteTailscaleMode
         val tsIpConfigured = prefs.pcTailscaleIp.isNotBlank()
+        val lanMode = if (BrokenPhoneService.instance != null) state.lanInterfaceMode else prefs.lanInterfaceMode
         val micOn = if (BrokenPhoneService.instance != null) state.micEnabled else prefs.micEnabled
         val clipOn = if (BrokenPhoneService.instance != null) state.clipboardEnabled else prefs.clipboardEnabled
         val filesOn = if (BrokenPhoneService.instance != null) state.filesEnabled else prefs.filesEnabled
 
-        val isWarn = state.isYielded || state.isMuted || state.bgMicBlockedHint
+        val isConnectedWarn = state.connected && (state.isYielded || state.isMuted || state.bgMicBlockedHint)
         val (pillText, pillBg, pillFg, pillPulse) = when {
             !effectiveMaster -> Quad("Off", p.fillSubtle, p.textSecondary, false)
-            isWarn -> Quad(if (state.isMuted) "Muted" else "Yielded", p.amberSoft, p.amberText, false)
+            !state.connected -> Quad("Searching", p.accentSoft, p.accentText, true)
+            state.bgMicBlockedHint -> Quad("Arm Mic", p.amberSoft, p.amberText, false)
             state.isLiveStreaming -> Quad("Live", p.redSoft, p.redText, true)
-            state.connected -> Quad("Ready", p.greenSoft, p.greenText, false)
-            else -> Quad("Searching", p.accentSoft, p.accentText, true)
+            state.isMuted -> Quad("Muted", p.amberSoft, p.amberText, false)
+            state.isYielded -> Quad("Mic Paused", p.amberSoft, p.amberText, false)
+            else -> Quad("Connected", p.greenSoft, p.greenText, false)
         }
 
         LargeTabHeader(
@@ -630,21 +649,60 @@ class MainActivity : ComponentActivity() {
                 bgColor = pillBg,
                 fgColor = pillFg,
                 showDot = effectiveMaster,
-                pulseDot = pillPulse
+                pulseDot = pillPulse,
+                prominent = true
             )
         }
 
-        // 1. Hero Continuity Card
-        val pcLabel = state.pcName.ifBlank { prefs.pcName.ifBlank { "No PC Paired" } }
+        // 1. Hero Continuity Card — NEVER displays a stale PC name unless actively connected!
+        val linkLabel = state.transportLabel.ifBlank { state.transport.label }
+        val lanProbeHint = when (lanMode) {
+            "WIFI_ONLY" -> "Wi-Fi"
+            "HOTSPOT_FIRST" -> "Hotspot & Wi-Fi"
+            else -> "Wi-Fi & Hotspot"
+        }
+        val heroTitle = when {
+            !effectiveMaster -> "Not Connected"
+            state.connected -> state.pcName.ifBlank { "Windows PC" }
+            else -> "Searching…"
+        }
         val heroSub = when {
-            !effectiveMaster -> "Tap power to connect over USB, Wi-Fi, Tailscale, or BT"
+            !effectiveMaster -> "Tap power to connect via Wi-Fi, Hotspot, USB or BT"
             state.connected -> buildString {
-                append(state.transport.label)
-                if (state.rttMs > 0.1) append(" · ${"%.1f".format(state.rttMs)} ms")
-                append(" · Data ${if (state.hasDataLane) "✓" else "…"}")
-                append(" · Files ${if (state.hasFileLane) "✓" else "…"}")
+                if (state.roleConfirmed && !state.role.equals("ACTIVE", ignoreCase = true)) {
+                    append("Standby · Another phone active for mic")
+                } else {
+                    append("Data ${if (state.hasDataLane) "✓" else "…"}")
+                    append(" · Files ${if (state.hasFileLane) "✓" else "…"}")
+                    if (state.rttMs > 0.1) append(" · ${"%.1f".format(state.rttMs)} ms")
+                }
             }
-            else -> "Probing USB, LAN Wi-Fi, Tailscale & Bluetooth…"
+            else -> "Probing $lanProbeHint · USB · Tailscale · Bluetooth"
+        }
+
+        val bannerBg = when {
+            !effectiveMaster -> p.fillSubtle
+            !state.connected -> p.accentSoft
+            state.isLiveStreaming -> p.redSoft
+            isConnectedWarn || (state.roleConfirmed && !state.role.equals("ACTIVE", ignoreCase = true)) -> p.amberSoft
+            else -> p.greenSoft
+        }
+        val bannerFg = when {
+            !effectiveMaster -> p.textSecondary
+            !state.connected -> p.accentText
+            state.isLiveStreaming -> p.redText
+            isConnectedWarn || (state.roleConfirmed && !state.role.equals("ACTIVE", ignoreCase = true)) -> p.amberText
+            else -> p.greenText
+        }
+        val bannerText = when {
+            !effectiveMaster -> "Bridge Off"
+            !state.connected -> "Waiting for PC…"
+            state.bgMicBlockedHint -> "Connected · Tap to arm mic"
+            state.isLiveStreaming -> "Connected · Live Mic ($linkLabel)"
+            state.isMuted -> "Connected · $linkLabel (Muted)"
+            state.isYielded -> "Connected · $linkLabel (Mic Paused)"
+            state.roleConfirmed && !state.role.equals("ACTIVE", ignoreCase = true) -> "Connected · $linkLabel (Standby)"
+            else -> "Connected · $linkLabel"
         }
 
         InsetCard(padding = PaddingValues(16.dp)) {
@@ -653,13 +711,19 @@ class MainActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                BlueSquircle(sizeDp = 44.dp, cornerDp = 13.dp) { c ->
-                    LaptopVectorIcon(c, 22)
+                if (state.connected) {
+                    GreenSquircle(sizeDp = 44.dp, cornerDp = 13.dp) { c ->
+                        LaptopVectorIcon(c, 22)
+                    }
+                } else {
+                    BlueSquircle(sizeDp = 44.dp, cornerDp = 13.dp) { c ->
+                        LaptopVectorIcon(c, 22)
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = pcLabel,
-                        fontSize = 18.sp,
+                        text = heroTitle,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         color = p.textPrimary,
                         maxLines = 1,
@@ -677,12 +741,70 @@ class MainActivity : ComponentActivity() {
                 ApplePowerCircleButton(
                     isOn = effectiveMaster,
                     isLive = state.isLiveStreaming,
-                    isWarn = state.isYielded || state.isMuted,
+                    isWarn = isConnectedWarn,
                     onClick = { toggleMaster(!effectiveMaster) }
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+
+            // Prominent Connection State Banner (instant at-a-glance Connected / Searching clarity)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(bannerBg)
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(bannerFg)
+                    )
+                    Text(
+                        text = bannerText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = bannerFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (effectiveMaster && !state.connected) {
+                    Text(
+                        text = "Retry",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.accentText,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(p.surface.copy(alpha = 0.85f))
+                            .applePressClickable(pressedScale = 0.94f) {
+                                BrokenPhoneService.instance?.forceReconnectNow()
+                                ToastHelper.showNow(this@MainActivity, "Re-probing PC now…")
+                            }
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                    )
+                } else if (state.connected && state.rttMs > 0.1) {
+                    Text(
+                        text = "${"%.0f".format(state.rttMs)} ms",
+                        fontFamily = BrokenPhoneThemes.MonoFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = bannerFg
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -739,9 +861,10 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // 3. Transport Mesh (Single clean 4-column strip)
+        // 3. Transport Mesh (4-column strip + Wi-Fi vs Hotspot LAN Priority selector)
         InsetSectionHeader(title = "Transport Mesh", trailing = "Auto-Switch")
         InsetCard(padding = PaddingValues(6.dp)) {
+            val isHotspotActive = state.connected && state.transport == TransportKind.LAN && state.transportLabel == "Hotspot"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -756,8 +879,12 @@ class MainActivity : ComponentActivity() {
                 )
                 TransportVerticalRule()
                 TransportSlot(
-                    title = "Wi-Fi",
-                    status = if (state.transport == TransportKind.LAN) "Active" else "LAN",
+                    title = if (isHotspotActive) "Hotspot" else "Wi-Fi",
+                    status = if (state.transport == TransportKind.LAN) "Active" else when (lanMode) {
+                        "WIFI_ONLY" -> "Wi-Fi"
+                        "HOTSPOT_FIRST" -> "Hotspot"
+                        else -> "LAN"
+                    },
                     active = state.transport == TransportKind.LAN,
                     ready = true,
                     icon = { c -> WifiVectorIcon(c, 16) },
@@ -792,16 +919,65 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            Spacer(Modifier.height(6.dp))
+            InsetHairline(8.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "LAN Priority",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.textPrimary
+                    )
+                    Text(
+                        text = when (lanMode) {
+                            "WIFI_ONLY" -> "Ignores Mobile Hotspot"
+                            "HOTSPOT_FIRST" -> "Prefers Phone Hotspot"
+                            else -> "Router Wi-Fi before Hotspot"
+                        },
+                        fontSize = 11.5.sp,
+                        color = p.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                AppleSegmentedControl(
+                    options = listOf(
+                        "WIFI_FIRST" to "Wi-Fi First",
+                        "WIFI_ONLY" to "Wi-Fi Only",
+                        "HOTSPOT_FIRST" to "Hotspot"
+                    ),
+                    selected = lanMode,
+                    onSelect = { applyLanInterfaceMode(it) }
+                )
+            }
         }
 
         // 4. Workstation & Readiness (Progressive Disclosure)
         InsetSectionHeader(title = "Workstation & Readiness")
         InsetCard {
-            val savedLan = prefs.pcLanIp.ifBlank { "Tap to configure PC" }
+            val savedPcName = prefs.pcName.trim()
+            val savedLan = prefs.pcLanIp.trim()
+            val connSub = when {
+                savedPcName.isNotBlank() && savedLan.isNotBlank() -> "$savedPcName · $savedLan"
+                savedLan.isNotBlank() -> "$savedLan · ${if (btPairInfo.first) "BT paired" else "Tap to edit"}"
+                savedPcName.isNotBlank() -> savedPcName
+                else -> "Tap to configure PC"
+            }
             AppleNavRow(
-                title = "Connection Details",
-                subtitle = if (prefs.pcLanIp.isNotBlank()) "$savedLan · ${if (btPairInfo.first) "BT paired" else "Tap to edit"}" else savedLan,
-                subtitleMono = prefs.pcLanIp.isNotBlank(),
+                title = "PC Connection",
+                subtitle = connSub,
+                subtitleMono = savedLan.isNotBlank(),
                 leading = { BlueSquircle { c -> LaptopVectorIcon(c, 16) } },
                 trailing = {
                     Row(
@@ -1192,11 +1368,11 @@ class MainActivity : ComponentActivity() {
         val (statusLabel, statusBg, statusFg, pulse) = when {
             !effectiveMaster -> Quad("Engine Off", p.fillSubtle, p.textSecondary, false)
             !micOn -> Quad("Paused", p.fillSubtle, p.textSecondary, false)
+            !state.connected -> Quad("Waiting for PC", p.accentSoft, p.accentText, true)
             state.isYielded -> Quad("Yielded to ${state.yieldedBy.ifBlank { "Phone App" }}", p.amberSoft, p.amberText, false)
             state.isMuted -> Quad("Muted", p.amberSoft, p.amberText, false)
             state.isLiveStreaming -> Quad("Live · Streaming", p.redSoft, p.redText, true)
-            state.connected -> Quad("Standby · Mic Free", p.tealSoft, p.tealText, false)
-            else -> Quad("Waiting for PC", p.accentSoft, p.accentText, true)
+            else -> Quad("Connected · Mic Free", p.greenSoft, p.greenText, false)
         }
 
         // Hero Acoustic Instrument Card
@@ -1238,7 +1414,7 @@ class MainActivity : ComponentActivity() {
 
             HairlineTelemetryStrip(
                 items = listOf(
-                    Triple("Link", if (state.connected) state.transport.label else "Offline", if (state.connected) p.textPrimary else p.textMuted),
+                    Triple("Link", if (state.connected) state.transportLabel else "Offline", if (state.connected) p.textPrimary else p.textMuted),
                     Triple("RTT", if (state.connected && state.rttMs > 0.1) "${"%.1f".format(state.rttMs)}ms" else "—", null),
                     Triple("Encode", if (state.encodeUs > 0) "${"%.1f".format(state.encodeUs / 1000.0)}ms" else "—", null),
                     Triple("Role", if (state.connected) state.role else "—", if (state.connected && state.role == "ACTIVE") p.greenText else p.textSecondary)

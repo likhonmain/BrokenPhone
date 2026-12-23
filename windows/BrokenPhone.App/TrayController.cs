@@ -26,7 +26,9 @@ public sealed class TrayController : IDisposable
     private readonly ToolStripMenuItem _alwaysModeItem;
     private readonly Dictionary<MicIndicatorState, Icon> _iconCache = new();
     private MicIndicatorState _lastState = (MicIndicatorState)(-1);
-    private DateTime _lastToastUtc = DateTime.MinValue;
+    private string _lastTooltipText = "";
+    private DateTime _lastInfoToastUtc = DateTime.MinValue;
+    private DateTime _lastErrorToastUtc = DateTime.MinValue;
 
     public TrayController(
         TransportOrchestrator orchestrator,
@@ -113,23 +115,39 @@ public sealed class TrayController : IDisposable
 
         string tip = $"BrokenPhone · {snap.StatusText}";
         if (tip.Length > 63) tip = tip[..60] + "...";
-        _notifyIcon.Text = tip;
+        if (!string.Equals(_lastTooltipText, tip, StringComparison.Ordinal))
+        {
+            _lastTooltipText = tip;
+            _notifyIcon.Text = tip;
+        }
 
-        _masterItem.Text = snap.MasterEnabled ? "Power: ON  (Ctrl+Alt+P)" : "Power: OFF  (Ctrl+Alt+P)";
-        _masterItem.Checked = snap.MasterEnabled;
-        _micToggleItem.Checked = snap.MicEnabled;
-        _clipToggleItem.Checked = snap.ClipboardEnabled;
-        _filesToggleItem.Checked = snap.FilesEnabled;
-        _dropDockItem.Checked = _orchestrator.Config.EnableEdgeDropPortal;
-        _muteItem.Checked = snap.PcMuted;
-        _autoModeItem.Checked = _orchestrator.Config.CaptureMode == CaptureMode.AutoOnDemand;
-        _alwaysModeItem.Checked = _orchestrator.Config.CaptureMode == CaptureMode.AlwaysActive;
+        string masterText = snap.MasterEnabled ? "Power: ON  (Ctrl+Alt+P)" : "Power: OFF  (Ctrl+Alt+P)";
+        if (_masterItem.Text != masterText) _masterItem.Text = masterText;
+        if (_masterItem.Checked != snap.MasterEnabled) _masterItem.Checked = snap.MasterEnabled;
+        if (_micToggleItem.Checked != snap.MicEnabled) _micToggleItem.Checked = snap.MicEnabled;
+        if (_clipToggleItem.Checked != snap.ClipboardEnabled) _clipToggleItem.Checked = snap.ClipboardEnabled;
+        if (_filesToggleItem.Checked != snap.FilesEnabled) _filesToggleItem.Checked = snap.FilesEnabled;
+        bool dockOn = _orchestrator.Config.EnableEdgeDropPortal;
+        if (_dropDockItem.Checked != dockOn) _dropDockItem.Checked = dockOn;
+        if (_muteItem.Checked != snap.PcMuted) _muteItem.Checked = snap.PcMuted;
+        bool autoMode = _orchestrator.Config.CaptureMode == CaptureMode.AutoOnDemand;
+        if (_autoModeItem.Checked != autoMode) _autoModeItem.Checked = autoMode;
+        if (_alwaysModeItem.Checked != !autoMode) _alwaysModeItem.Checked = !autoMode;
     }
 
     public void ShowAlertToast(string title, string message, bool isError = true)
     {
-        if ((DateTime.UtcNow - _lastToastUtc).TotalSeconds < 4) return;
-        _lastToastUtc = DateTime.UtcNow;
+        DateTime now = DateTime.UtcNow;
+        if (isError)
+        {
+            if ((now - _lastErrorToastUtc).TotalSeconds < 2.0) return;
+            _lastErrorToastUtc = now;
+        }
+        else
+        {
+            if ((now - _lastInfoToastUtc).TotalSeconds < 1.5) return;
+            _lastInfoToastUtc = now;
+        }
         try
         {
             _notifyIcon.ShowBalloonTip(

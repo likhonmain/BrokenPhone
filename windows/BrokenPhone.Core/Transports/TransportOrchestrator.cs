@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using BrokenPhone.Core.Audio;
@@ -66,6 +67,9 @@ public sealed class TransportOrchestrator : IDisposable
     private DateTime _captureRequestedSinceUtc = DateTime.MinValue;
     private DateTime _lastWakePokeUtc = DateTime.MinValue;
     private DateTime _lastIdleWakePokeUtc = DateTime.MinValue;
+    private DateTime _lastNetworkRefreshUtc = DateTime.MinValue;
+    private int _networkChangeNonce;
+    private bool _networkEventsSubscribed;
     private bool _stallReported;
     private string _lastError = "";
     private int _txSeq;
@@ -76,6 +80,7 @@ public sealed class TransportOrchestrator : IDisposable
     public WasapiMicMonitor MicMonitor { get; } = new();
 
     public string CurrentLanIp { get; private set; } = "";
+    public string CurrentLanMac { get; private set; } = "";
     public string CurrentTailscaleIp { get; private set; } = "";
     public string CurrentBtMac { get; private set; } = "";
 
@@ -102,6 +107,7 @@ public sealed class TransportOrchestrator : IDisposable
 
         _udp.PacketReceived += OnUdpPacket;
         _udp.BuildDiscoveryReply = BuildDiscoveryReply;
+        _udp.BuildDiscoveryReplyForEndpoint = BuildDiscoveryReplyForEndpoint;
         _tcp.PacketReceived += OnStreamPacket;
         _tcp.PeerDisconnected += OnStreamDisconnected;
         _fileTcp.PacketReceived += OnStreamPacket;
@@ -140,6 +146,7 @@ public sealed class TransportOrchestrator : IDisposable
         }
 
         UpdateBleBeacon();
+        SubscribeNetworkEvents();
 
         _audioPumpTask = Task.Run(() => AudioPumpLoop(ct), ct);
         _maintenanceTask = Task.Run(() => MaintenanceLoop(ct), ct);
@@ -153,6 +160,7 @@ public sealed class TransportOrchestrator : IDisposable
 
     public void Stop()
     {
+        UnsubscribeNetworkEvents();
         BroadcastGoodbye("PC_SHUTDOWN");
         try { _cts?.Cancel(); } catch { }
         try { _audioPumpTask?.Wait(500); } catch { }
@@ -498,10 +506,162 @@ public sealed class TransportOrchestrator : IDisposable
         if (id == null || !_peers.TryGetValue(id, out var peer))
             return false;
 
-        var session = peer.DataStreamSession ?? peer.StreamSession;
-        if (session != null)
-            return await session.SendAsync(packet, ct).ConfigureAwait(false);
+        StreamPeerSession? dataSession;
+        StreamPeerSession? primarySession;
+        lock (_stateLock)
+        {
+            dataSession = peer.DataStreamSession;
+            primarySession = peer.StreamSession;
+        }
+
+        if (dataSession != null && !dataSession.IsBroken)
+        {
+            if (await dataSession.SendAsync(packet, ct).ConfigureAwait(false))
+                return true;
+            ClearBrokenCompanionSession(peer, dataSession, isFileLane: false);
+        }
+
+        if (primarySession != null && !ReferenceEquals(primarySession, dataSession) && !primarySession.IsBroken)
+        {
+            if (await primarySession.SendAsync(packet, ct).ConfigureAwait(false))
+                return true;
+        }
         return false;
+    }
+
+    /// <summary>
+    /// Dual-lane instant delivery for clipboard text:
+    /// - Sends on the reliable TCP/BT Data lane when available AND simultaneously sends a single-datagram
+    ///   fast copy over the warm UDP primary link when payload &lt;= 1150 bytes (deduplicated by clipId/SHA-256).
+    /// - If TCP Data lane is momentarily rebuilding for a large clip (&gt;1150 bytes), pings the phone to
+    ///   re-establish DATA lane and waits briefly instead of dropping the clip.
+    /// </summary>
+    public async Task<bool> SendClipboardTextToPeerAsync(string? deviceId, BmicPacket packet, CancellationToken ct = default)
+    {
+        string? id = GetTargetDeviceId(deviceId);
+        if (id == null || !_peers.TryGetValue(id, out var peer))
+            return false;
+
+        bool sentUdp = false;
+        var udpEp = peer.UdpEndPoint;
+        if (udpEp != null && packet.Payload.Length <= 1150)
+        {
+            try
+            {
+                await _udp.SendAsync(packet, udpEp).ConfigureAwait(false);
+                sentUdp = true;
+            }
+            catch { }
+        }
+
+        bool sentReliable = await SendReliableToPeerAsync(id, packet, ct).ConfigureAwait(false);
+        if (sentReliable || sentUdp)
+        {
+            if (!sentReliable && udpEp != null)
+                SendLaneStatusPing(peer);
+            return true;
+        }
+
+        // Large text clip (>1150B) while DATA lane is momentarily absent: nudge phone to reconnect DATA lane
+        if (udpEp != null && await EnsureFileOrDataLaneInternalAsync(peer, requireFileLane: false, TimeSpan.FromSeconds(2.5), ct).ConfigureAwait(false))
+        {
+            return await SendReliableToPeerAsync(id, packet, ct).ConfigureAwait(false);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Ensures a TCP FILE or DATA lane (or USB/BT stream) is attached before starting a file transfer.
+    /// Returns immediately when ready; if UDP is live but TCP lanes dropped during a Wi-Fi nap, sends an
+    /// urgent PING carrying HasDataLane/HasFileLane=0 so Android dials TCP immediately within ~100-400ms.
+    /// </summary>
+    public async Task<bool> EnsureFileLaneReadyAsync(string? deviceId, TimeSpan timeout, CancellationToken ct = default)
+    {
+        string? id = GetTargetDeviceId(deviceId);
+        if (id == null || !_peers.TryGetValue(id, out var peer))
+            return false;
+
+        return await EnsureFileOrDataLaneInternalAsync(peer, requireFileLane: true, timeout, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> EnsureFileOrDataLaneInternalAsync(PeerRecord peer, bool requireFileLane, TimeSpan timeout, CancellationToken ct)
+    {
+        bool HasUsableLane()
+        {
+            lock (_stateLock)
+            {
+                if (requireFileLane && peer.FileStreamSession != null && !peer.FileStreamSession.IsBroken) return true;
+                if (peer.DataStreamSession != null && !peer.DataStreamSession.IsBroken) return true;
+                if (peer.StreamSession != null && !peer.StreamSession.IsBroken) return true;
+                return false;
+            }
+        }
+
+        if (HasUsableLane()) return true;
+        if (peer.UdpEndPoint == null) return false;
+
+        SendLaneStatusPing(peer);
+        var deadline = DateTime.UtcNow + timeout;
+        int polls = 0;
+        while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
+        {
+            if (!_peers.ContainsKey(peer.DeviceId)) return false;
+            if (HasUsableLane()) return true;
+            polls++;
+            if (polls == 12) // ~600ms retry poke
+                SendLaneStatusPing(peer);
+            try { await Task.Delay(50, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return false; }
+        }
+        return HasUsableLane();
+    }
+
+    private void SendLaneStatusPing(PeerRecord peer)
+    {
+        long nowUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
+        bool wantCap = ShouldCaptureBeActive();
+        bool isActive;
+        bool hasData;
+        bool hasFile;
+        lock (_stateLock)
+        {
+            isActive = peer.DeviceId == _activeDeviceId;
+            hasData = (peer.DataStreamSession != null && !peer.DataStreamSession.IsBroken)
+                   || (peer.StreamSession != null && !peer.StreamSession.IsBroken);
+            hasFile = (peer.FileStreamSession != null && !peer.FileStreamSession.IsBroken)
+                   || (peer.StreamSession != null && !peer.StreamSession.IsBroken);
+        }
+        var flags = PacketFlags.LanesReported;
+        if (isActive) flags |= PacketFlags.RoleActive;
+        if (isActive && wantCap) flags |= PacketFlags.PcWantCapture;
+        if (hasData) flags |= PacketFlags.HasDataLane;
+        if (hasFile) flags |= PacketFlags.HasFileLane;
+        var ping = BmicPacket.CreatePing(nowUs, NextSeq(), flags);
+        _ = SendToPeerAsync(peer, ping);
+    }
+
+    private void ClearBrokenCompanionSession(PeerRecord peer, StreamPeerSession broken, bool isFileLane)
+    {
+        bool cleared = false;
+        lock (_stateLock)
+        {
+            if (isFileLane && ReferenceEquals(peer.FileStreamSession, broken))
+            {
+                peer.FileStreamSession = null;
+                cleared = true;
+            }
+            else if (!isFileLane && ReferenceEquals(peer.DataStreamSession, broken))
+            {
+                peer.DataStreamSession = null;
+                cleared = true;
+            }
+        }
+        if (cleared)
+        {
+            try { broken.Dispose(); } catch { }
+            if (peer.UdpEndPoint != null) SendLaneStatusPing(peer);
+            EmitTelemetry();
+        }
     }
 
     public async Task<bool> SendFilePacketAsync(string? deviceId, BmicPacket packet, CancellationToken ct = default)
@@ -510,10 +670,20 @@ public sealed class TransportOrchestrator : IDisposable
         if (id == null || !_peers.TryGetValue(id, out var peer))
             return false;
 
-        var session = peer.FileStreamSession ?? peer.DataStreamSession ?? peer.StreamSession;
-        if (session != null)
-            return await session.SendAsync(packet, ct).ConfigureAwait(false);
-        return false;
+        StreamPeerSession? fileSession;
+        lock (_stateLock)
+        {
+            fileSession = peer.FileStreamSession;
+        }
+
+        if (fileSession != null && !fileSession.IsBroken)
+        {
+            if (await fileSession.SendAsync(packet, ct).ConfigureAwait(false))
+                return true;
+            ClearBrokenCompanionSession(peer, fileSession, isFileLane: true);
+        }
+
+        return await SendReliableToPeerAsync(id, packet, ct).ConfigureAwait(false);
     }
 
     private void BroadcastControlPacket(BmicPacket pkt)
@@ -782,8 +952,85 @@ public sealed class TransportOrchestrator : IDisposable
     public void RefreshNetworkInfo()
     {
         CurrentLanIp = NetworkInfoHelper.GetPrimaryLanIpv4();
+        CurrentLanMac = NetworkInfoHelper.GetLocalMacForIp(CurrentLanIp);
         CurrentTailscaleIp = NetworkInfoHelper.GetTailscaleIpv4();
         CurrentBtMac = NetworkInfoHelper.GetLocalBluetoothMac();
+        _lastNetworkRefreshUtc = DateTime.UtcNow;
+    }
+
+    private void SubscribeNetworkEvents()
+    {
+        if (_networkEventsSubscribed) return;
+        try
+        {
+            NetworkChange.NetworkAddressChanged += OnSystemNetworkChanged;
+            NetworkChange.NetworkAvailabilityChanged += OnSystemNetworkAvailabilityChanged;
+            _networkEventsSubscribed = true;
+        }
+        catch { }
+    }
+
+    private void UnsubscribeNetworkEvents()
+    {
+        if (!_networkEventsSubscribed) return;
+        _networkEventsSubscribed = false;
+        try
+        {
+            NetworkChange.NetworkAddressChanged -= OnSystemNetworkChanged;
+            NetworkChange.NetworkAvailabilityChanged -= OnSystemNetworkAvailabilityChanged;
+        }
+        catch { }
+    }
+
+    private void OnSystemNetworkChanged(object? sender, EventArgs e) => ScheduleNetworkRefresh();
+    private void OnSystemNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) => ScheduleNetworkRefresh();
+
+    private void ScheduleNetworkRefresh()
+    {
+        int nonce = Interlocked.Increment(ref _networkChangeNonce);
+        var ct = _cts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(350, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || nonce != Volatile.Read(ref _networkChangeNonce))
+                    return;
+
+                string prevLan = CurrentLanIp;
+                string prevTs = CurrentTailscaleIp;
+                RefreshNetworkInfo();
+
+                if (_masterEnabled)
+                {
+                    UpdateBleBeacon();
+
+                    // Quickly prune LAN UDP peers whose old subnet no longer exists on this PC
+                    // (e.g., laptop just switched from Phone Hotspot to Router Wi-Fi)
+                    DateTime now = DateTime.UtcNow;
+                    foreach (var peer in _peers.Values.ToList())
+                    {
+                        if (peer.Transport == TransportKind.Lan &&
+                            peer.StreamSession == null &&
+                            peer.UdpEndPoint != null &&
+                            !NetworkInfoHelper.IsRemoteOnAnyActiveLocalSubnet(peer.UdpEndPoint.Address) &&
+                            (now - peer.LastSeenUtc).TotalSeconds > 2.0)
+                        {
+                            RemovePeer(peer.DeviceId);
+                        }
+                    }
+
+                    // If no peer is connected on LAN (or IP changed), immediately poke known phones on the new network
+                    if (_peers.IsEmpty || !string.Equals(prevLan, CurrentLanIp, StringComparison.Ordinal) || !string.Equals(prevTs, CurrentTailscaleIp, StringComparison.Ordinal))
+                    {
+                        _lastIdleWakePokeUtc = DateTime.UtcNow;
+                        _ = WakeKnownPhonesAsync(ct);
+                    }
+                }
+                EmitTelemetry();
+            }
+            catch { }
+        }, ct);
     }
 
     public string BuildPairingPayloadJson()
@@ -794,6 +1041,7 @@ public sealed class TransportOrchestrator : IDisposable
             PcId = Config.PcId,
             PcName = Environment.MachineName,
             LanIp = CurrentLanIp,
+            LanMac = CurrentLanMac,
             TailscaleIp = CurrentTailscaleIp,
             UdpPort = Config.UdpPort,
             TcpPort = Config.TcpPort,
@@ -805,19 +1053,38 @@ public sealed class TransportOrchestrator : IDisposable
         return System.Text.Json.JsonSerializer.Serialize(info);
     }
 
-    private DiscoveryReplyPayload BuildDiscoveryReply() => new()
+    private DiscoveryReplyPayload BuildDiscoveryReply() => BuildDiscoveryReplyForEndpoint(null);
+
+    private DiscoveryReplyPayload BuildDiscoveryReplyForEndpoint(IPEndPoint? remoteEndPoint)
     {
-        PcId = Config.PcId,
-        PcName = Environment.MachineName,
-        LanIp = CurrentLanIp,
-        TailscaleIp = CurrentTailscaleIp,
-        UdpPort = Config.UdpPort,
-        TcpPort = Config.TcpPort,
-        FilePort = Config.FilePort,
-        BtMac = CurrentBtMac,
-        MicNeeded = ShouldCaptureBeActive(),
-        MasterEnabled = _masterEnabled
-    };
+        if (string.IsNullOrWhiteSpace(CurrentLanIp) || (DateTime.UtcNow - _lastNetworkRefreshUtc).TotalSeconds > 2.0)
+            RefreshNetworkInfo();
+
+        string bestLan = remoteEndPoint != null
+            ? NetworkInfoHelper.GetBestLocalIpForRemote(remoteEndPoint.Address)
+            : CurrentLanIp;
+        if (string.IsNullOrWhiteSpace(bestLan))
+            bestLan = CurrentLanIp;
+
+        string bestLanMac = NetworkInfoHelper.GetLocalMacForIp(bestLan);
+        if (string.IsNullOrWhiteSpace(bestLanMac))
+            bestLanMac = CurrentLanMac;
+
+        return new DiscoveryReplyPayload
+        {
+            PcId = Config.PcId,
+            PcName = Environment.MachineName,
+            LanIp = bestLan,
+            LanMac = bestLanMac,
+            TailscaleIp = CurrentTailscaleIp,
+            UdpPort = Config.UdpPort,
+            TcpPort = Config.TcpPort,
+            FilePort = Config.FilePort,
+            BtMac = CurrentBtMac,
+            MicNeeded = ShouldCaptureBeActive(),
+            MasterEnabled = _masterEnabled
+        };
+    }
 
     private bool ShouldCaptureBeActive()
     {
@@ -859,38 +1126,86 @@ public sealed class TransportOrchestrator : IDisposable
 
     private void OnUdpPacket(BmicPacket pkt, System.Net.IPEndPoint ep, TransportKind transport)
     {
-        if (!_masterEnabled) return;
+        if (!_masterEnabled)
+        {
+            if (pkt.Type == PacketType.Hello)
+                _ = SendRawAsync(BmicPacket.CreateJson(PacketType.Goodbye, new GoodbyePayload { Reason = "PC_MASTER_OFF" }, NextSeq()), ep, null);
+            return;
+        }
         HandleIncomingPacket(pkt, transport, ep, null);
     }
 
     private void OnStreamPacket(BmicPacket pkt, StreamPeerSession session)
     {
-        if (!_masterEnabled) return;
+        if (!_masterEnabled)
+        {
+            if (pkt.Type == PacketType.Hello)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await session.SendAsync(BmicPacket.CreateJson(PacketType.Goodbye, new GoodbyePayload { Reason = "PC_MASTER_OFF" }, NextSeq())).ConfigureAwait(false); } catch { }
+                    try { session.Dispose(); } catch { }
+                });
+            }
+            return;
+        }
         HandleIncomingPacket(pkt, session.Transport, null, session);
     }
 
     private void OnStreamDisconnected(StreamPeerSession session)
     {
-        foreach (var peer in _peers.Values)
+        string? removeDeviceId = null;
+        bool telemetryDirty = false;
+        PeerRecord? notifyPeer = null;
+
+        lock (_stateLock)
         {
-            if (peer.FileStreamSession?.SessionKey == session.SessionKey)
+            foreach (var peer in _peers.Values)
             {
-                peer.FileStreamSession = null;
-                EmitTelemetry();
-                return;
-            }
-            if (peer.DataStreamSession?.SessionKey == session.SessionKey)
-            {
-                peer.DataStreamSession = null;
-                EmitTelemetry();
-                return;
-            }
-            if (peer.StreamSession?.SessionKey == session.SessionKey)
-            {
-                RemovePeer(peer.DeviceId);
-                return;
+                if (peer.FileStreamSession?.SessionKey == session.SessionKey)
+                {
+                    peer.FileStreamSession = null;
+                    if (peer.UdpEndPoint == null && peer.StreamSession == null && peer.DataStreamSession == null)
+                        removeDeviceId = peer.DeviceId;
+                    else
+                    {
+                        telemetryDirty = true;
+                        notifyPeer = peer;
+                    }
+                    break;
+                }
+                if (peer.DataStreamSession?.SessionKey == session.SessionKey)
+                {
+                    peer.DataStreamSession = null;
+                    if (peer.UdpEndPoint == null && peer.StreamSession == null && peer.FileStreamSession == null)
+                        removeDeviceId = peer.DeviceId;
+                    else
+                    {
+                        telemetryDirty = true;
+                        notifyPeer = peer;
+                    }
+                    break;
+                }
+                if (peer.StreamSession?.SessionKey == session.SessionKey)
+                {
+                    removeDeviceId = peer.DeviceId;
+                    break;
+                }
             }
         }
+
+        if (removeDeviceId != null)
+        {
+            RemovePeer(removeDeviceId);
+            return;
+        }
+        if (notifyPeer?.UdpEndPoint != null)
+        {
+            // Immediately alert the phone over UDP that a companion TCP lane dropped so it reconnects in <200ms!
+            SendLaneStatusPing(notifyPeer);
+        }
+        if (telemetryDirty)
+            EmitTelemetry();
     }
 
     private void HandleIncomingPacket(BmicPacket pkt, TransportKind transport, System.Net.IPEndPoint? udpEp, StreamPeerSession? streamSession)
@@ -1102,6 +1417,7 @@ public sealed class TransportOrchestrator : IDisposable
                 DeviceName = string.IsNullOrWhiteSpace(hello.DeviceName) ? "Android Phone" : hello.DeviceName,
                 Transport = actualTransport
             });
+            StreamPeerSession? replacedSession = null;
             lock (_stateLock)
             {
                 peerComp.LastSeenUtc = DateTime.UtcNow;
@@ -1110,23 +1426,23 @@ public sealed class TransportOrchestrator : IDisposable
                 if (channel == "DATA")
                 {
                     if (peerComp.DataStreamSession != null && peerComp.DataStreamSession != streamSession)
-                    {
-                        try { peerComp.DataStreamSession.Dispose(); } catch { }
-                    }
+                        replacedSession = peerComp.DataStreamSession;
                     peerComp.DataStreamSession = streamSession;
                 }
                 else
                 {
                     if (peerComp.FileStreamSession != null && peerComp.FileStreamSession != streamSession)
-                    {
-                        try { peerComp.FileStreamSession.Dispose(); } catch { }
-                    }
+                        replacedSession = peerComp.FileStreamSession;
                     peerComp.FileStreamSession = streamSession;
                 }
                 if (_activeDeviceId == null || !_peers.ContainsKey(_activeDeviceId))
                 {
                     _activeDeviceId = peerComp.DeviceId;
                 }
+            }
+            if (replacedSession != null)
+            {
+                try { replacedSession.Dispose(); } catch { }
             }
 
             var compAck = BmicPacket.CreateJson(PacketType.HelloAck, new HelloAckPayload
@@ -1137,6 +1453,7 @@ public sealed class TransportOrchestrator : IDisposable
                 PcName = Environment.MachineName,
                 PcId = Config.PcId,
                 LanIp = CurrentLanIp,
+                LanMac = CurrentLanMac,
                 TailscaleIp = CurrentTailscaleIp,
                 UdpPort = Config.UdpPort,
                 TcpPort = Config.TcpPort,
@@ -1204,8 +1521,20 @@ public sealed class TransportOrchestrator : IDisposable
 
             // Multi-Phone Arbitration: First-Connected Wins + Preferred Primary Phone
             // Respect explicit manual selection so a background HELLO from the saved primary
-            // phone never steals active status away from a phone the user intentionally picked.
-            if (_activeDeviceId == null || !_peers.ContainsKey(_activeDeviceId))
+            // phone never steals active status away from a LIVE phone the user intentionally picked.
+            // However, if the current active peer is companion-only (no primary audio link) or has gone
+            // silent/stale (>8s without packets), immediately promote this live connecting phone so a
+            // dead/sleeping device can never falsely trigger "Another phone is active"!
+            PeerRecord? currentActivePeer = null;
+            bool currentActiveStaleOrGhost = false;
+            if (_activeDeviceId != null && _peers.TryGetValue(_activeDeviceId, out currentActivePeer))
+            {
+                bool activeHasPrimary = currentActivePeer.UdpEndPoint != null || currentActivePeer.StreamSession != null;
+                double activeSilentSec = (DateTime.UtcNow - currentActivePeer.LastSeenUtc).TotalSeconds;
+                currentActiveStaleOrGhost = !activeHasPrimary || activeSilentSec > 8.0;
+            }
+
+            if (_activeDeviceId == null || currentActivePeer == null || currentActiveStaleOrGhost)
             {
                 _activeDeviceId = peer.DeviceId;
                 _manualActiveDeviceId = null;
@@ -1232,6 +1561,13 @@ public sealed class TransportOrchestrator : IDisposable
         peer.LastSentRole = isActive ? "ACTIVE" : "STANDBY";
         peer.LastSentCaptureState = wantCapture;
 
+        string ackLanIp = (udpEp != null && !NetworkInfoHelper.IsTailscaleIp(udpEp.Address) && !IPAddress.IsLoopback(udpEp.Address))
+            ? NetworkInfoHelper.GetBestLocalIpForRemote(udpEp.Address)
+            : CurrentLanIp;
+        if (string.IsNullOrWhiteSpace(ackLanIp)) ackLanIp = CurrentLanIp;
+        string ackLanMac = NetworkInfoHelper.GetLocalMacForIp(ackLanIp);
+        if (string.IsNullOrWhiteSpace(ackLanMac)) ackLanMac = CurrentLanMac;
+
         var ack = BmicPacket.CreateJson(PacketType.HelloAck, new HelloAckPayload
         {
             Accepted = true,
@@ -1239,7 +1575,8 @@ public sealed class TransportOrchestrator : IDisposable
             CaptureActive = wantCapture,
             PcName = Environment.MachineName,
             PcId = Config.PcId,
-            LanIp = CurrentLanIp,
+            LanIp = ackLanIp,
+            LanMac = ackLanMac,
             TailscaleIp = CurrentTailscaleIp,
             UdpPort = Config.UdpPort,
             TcpPort = Config.TcpPort,
@@ -1407,8 +1744,14 @@ public sealed class TransportOrchestrator : IDisposable
             ? "127.0.0.1"
             : (IsTailscaleIpv4(addr) && !string.IsNullOrWhiteSpace(CurrentTailscaleIp)
                 ? CurrentTailscaleIp
-                : CurrentLanIp);
-        string msg = $"{ProtocolConstants.WakeMagic}:{advertisePcIp}:{Config.UdpPort}\n";
+                : NetworkInfoHelper.GetBestLocalIpForRemote(addr));
+        if (string.IsNullOrWhiteSpace(advertisePcIp)) advertisePcIp = CurrentLanIp;
+        string advertiseLanMac = (!IPAddress.IsLoopback(addr) && !IsTailscaleIpv4(addr))
+            ? NetworkInfoHelper.GetLocalMacForIp(advertisePcIp)
+            : "";
+        string msg = string.IsNullOrWhiteSpace(advertiseLanMac)
+            ? $"{ProtocolConstants.WakeMagic}:{advertisePcIp}:{Config.UdpPort}\n"
+            : $"{ProtocolConstants.WakeMagic}:{advertisePcIp}:{Config.UdpPort}:{advertiseLanMac.Replace(':', '-')}\n";
         byte[] payload = Encoding.UTF8.GetBytes(msg);
 
         // 1. Unicast UDP wake datagram to fixed phone wake port (48822)
@@ -1504,26 +1847,19 @@ public sealed class TransportOrchestrator : IDisposable
 
                 DateTime now = DateTime.UtcNow;
 
-                // Every ~1s: ping all connected peers (embedding desired capture/role flags for self-healing!)
-                // Generous 35s peer expiry absorbs Android screen-off Wi-Fi DTIM power-save naps cleanly.
+                // Every ~1s: ping all connected peers (embedding desired capture/role + companion lane health flags!)
+                // 22s peer expiry absorbs Android screen-off Wi-Fi DTIM naps while evicting dead peers promptly.
                 if (tick % 7 == 0)
                 {
-                    long nowUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
-                    bool wantCap = ShouldCaptureBeActive();
                     foreach (var peer in _peers.Values.ToList())
                     {
-                        if ((now - peer.LastSeenUtc).TotalSeconds > 35.0)
+                        if ((now - peer.LastSeenUtc).TotalSeconds > 22.0)
                         {
                             RemovePeer(peer.DeviceId);
                         }
                         else
                         {
-                            bool isActive = peer.DeviceId == _activeDeviceId;
-                            var pingFlags = PacketFlags.None;
-                            if (isActive) pingFlags |= PacketFlags.RoleActive;
-                            if (isActive && wantCap) pingFlags |= PacketFlags.PcWantCapture;
-                            var ping = BmicPacket.CreatePing(nowUs, NextSeq(), pingFlags);
-                            _ = SendToPeerAsync(peer, ping);
+                            SendLaneStatusPing(peer);
                         }
                     }
                 }
@@ -1573,7 +1909,7 @@ public sealed class TransportOrchestrator : IDisposable
                         }
                     }
                 }
-                else if (_masterEnabled && _peers.IsEmpty && (now - _lastIdleWakePokeUtc).TotalSeconds > 12.0)
+                else if (_masterEnabled && _peers.IsEmpty && (now - _lastIdleWakePokeUtc).TotalSeconds > 6.0)
                 {
                     _lastIdleWakePokeUtc = now;
                     _ = WakeKnownPhonesAsync(ct);

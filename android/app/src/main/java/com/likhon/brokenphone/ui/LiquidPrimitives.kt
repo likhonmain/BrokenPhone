@@ -471,7 +471,8 @@ fun AppleStatusPill(
     bgColor: Color,
     fgColor: Color,
     showDot: Boolean = false,
-    pulseDot: Boolean = false
+    pulseDot: Boolean = false,
+    prominent: Boolean = false
 ) {
     val dotAlpha = if (pulseDot) {
         val inf = rememberInfiniteTransition(label = "StatusPulse")
@@ -487,22 +488,25 @@ fun AppleStatusPill(
         modifier = Modifier
             .clip(CircleShape)
             .background(bgColor)
-            .padding(horizontal = 10.dp, vertical = 5.5.dp),
+            .padding(
+                horizontal = if (prominent) 13.dp else 10.dp,
+                vertical = if (prominent) 7.dp else 5.5.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.5.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (prominent) 6.5.dp else 5.5.dp)
     ) {
         if (showDot) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(if (prominent) 8.5.dp else 7.dp)
                     .clip(CircleShape)
                     .background(fgColor.copy(alpha = dotAlpha))
             )
         }
         Text(
             text = text,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = if (prominent) 13.5.sp else 12.sp,
+            fontWeight = if (prominent) FontWeight.Bold else FontWeight.SemiBold,
             color = fgColor,
             maxLines = 1
         )

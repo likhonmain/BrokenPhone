@@ -1,4 +1,4 @@
-# BrokenPhone — Complete Feature Inventory & AI Technical Context (`v2.0.1`)
+# BrokenPhone — Complete Feature Inventory & AI Technical Context (`v2.0.3`)
 
 > **Purpose of this document:** This file is the single-source-of-truth architectural specification and AI context briefing for **BrokenPhone** (`https://github.com/likhonmain/BrokenPhone`, created by **Tanvir Ahamed Likhon**).  
 > Feed this file to any AI coding assistant so it immediately understands **what every feature does**, **how every internal mechanism works**, **which files own each behavior**, **what invariants must never be broken**, and **exact checklists for safely adding or modifying features**.
@@ -64,8 +64,8 @@
 | **App Services** | `windows/BrokenPhone.App/Services/ExplorerSelectionHelper.cs` | COM `Shell.Application` / `IShellWindows` inspector retrieving highlighted items from foreground File Explorer **or** Windows Desktop (`Progman`/`WorkerW` via `SWC_DESKTOP = 8`) |
 | **Tray & Win32** | `windows/BrokenPhone.App/TrayController.cs`, `NativeMethods.cs` | Color-coded dynamic tray icon, tray context menu, Win32 P/Invokes (`RegisterHotKey`, `EnsureTopmostNoActivate`, DWM dark/border styling, Start Menu / SendTo `.lnk` creation) |
 | **Win11 ShellExt** | `windows/BrokenPhone.ShellExt/BrokenPhoneShellExt.cpp`, `.def`, `AppxManifest.xml`, `build-shellext.ps1` | Pure C++ x64 COM `IExplorerCommand` DLL (`CLSID {B7D8F140-6A12-4F53-9B9C-488210B90001}`) packaged as signed Sparse MSIX (`Likhon.BrokenPhone.ShellExt`) forwarding selected files over `BrokenPhone_SendIpc_Pipe_v1` |
-| **Installers** | `windows/installer/BrokenPhone.iss`, `BrokenPhone.wxs`, `License.rtf` | Inno Setup 6 `.exe` wizard (`AppId {9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}`, `AppUserModelID TanvirLikhon.BrokenPhone`) & WiX v5 `.msi` package |
-| **Tests** | `windows/BrokenPhone.Tests/*.cs` | 34 xUnit automated tests across 7 test files (protocol, audio, DSP, orchestrator, hardware integration, live device, ecosystem) |
+| **Installers** | `windows/installer/BrokenPhone.iss`, `BrokenPhone.wxs`, `License.rtf` | Unified per-machine Inno Setup 6 `.exe` and WiX v5 `.msi` both targeting `C:\Program Files\BrokenPhone` (`AppId` / `UpgradeCode {9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}`, `AppUserModelID TanvirLikhon.BrokenPhone`) with cross-installer cleanup, pre-validate process stop, Firewall reset, `--repair-integration` Taskbar/Start Menu/Desktop/SendTo/MSIX refresh, and unelevated post-install launch |
+| **Tests** | `windows/BrokenPhone.Tests/*.cs` | 40 xUnit automated tests across 7 test files (protocol, audio, DSP, orchestrator, hardware integration, live device, ecosystem) |
 
 ### Android (`android/app/src/main/`)
 | Layer | File | Responsibility |

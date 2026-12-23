@@ -20,6 +20,9 @@ public sealed class WasapiMicMonitor : IDisposable
     private bool _isActive;
     private string _activeAppName = "";
     private DateTime _lastActiveSeenUtc = DateTime.MinValue;
+    private DateTime _lastRegCheckUtc = DateTime.MinValue;
+    private bool _cachedRegActive;
+    private string _cachedRegApp = "";
     private volatile bool _includeSelfForTest;
 
     public bool IsMicRequested => _isActive;
@@ -205,12 +208,18 @@ public sealed class WasapiMicMonitor : IDisposable
         }
 
         // Secondary fallback: Windows native Microphone Privacy ConsentStore
-        // (catches UWP/Packaged apps like Windows Sound Recorder or Edge/Teams if WASAPI session list lags)
+        // (catches UWP/Packaged apps like Windows Sound Recorder or Edge/Teams if WASAPI session list lags;
+        //  throttled to 500ms so idle registry enumeration doesn't burn unnecessary CPU.)
         if (!_includeSelfForTest)
         {
-            var (regActive, regApp) = CheckWindowsMicPrivacyRegistry();
-            if (regActive)
-                return (true, regApp);
+            DateTime now = DateTime.UtcNow;
+            if ((now - _lastRegCheckUtc).TotalMilliseconds >= 500)
+            {
+                _lastRegCheckUtc = now;
+                (_cachedRegActive, _cachedRegApp) = CheckWindowsMicPrivacyRegistry();
+            }
+            if (_cachedRegActive)
+                return (true, _cachedRegApp);
         }
 
         return (false, "");

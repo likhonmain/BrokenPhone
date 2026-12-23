@@ -48,10 +48,13 @@ data class PhoneUiState(
     val masterOn: Boolean = false,
     val connected: Boolean = false,
     val transport: TransportKind = TransportKind.NONE,
+    val transportLabel: String = "Offline",
+    val lanInterfaceMode: String = "WIFI_FIRST",
     val hasDataLane: Boolean = false,
     val hasFileLane: Boolean = false,
     val pcName: String = "",
     val role: String = "STANDBY",
+    val roleConfirmed: Boolean = false,
     val micEnabled: Boolean = true,
     val clipboardEnabled: Boolean = true,
     val filesEnabled: Boolean = true,
@@ -169,10 +172,12 @@ class BrokenPhoneService : Service() {
     private val captureLock = Any()
     @Volatile private var pcWantsCapture = false
     @Volatile private var assignedRole = "STANDBY"
+    @Volatile private var roleConfirmedByPc = false
     @Volatile private var pcCaptureReason = ""
     @Volatile private var phoneMuted = false
     @Volatile private var lastNotifUpdateMs = 0L
     @Volatile private var lastNotifSignature = ""
+    @Volatile private var lastNotifStateKey = ""
     @Volatile private var lastStatusPushMs = 0L
     @Volatile private var micFgsCurrentlyHeld = false
     @Volatile private var bgMicBlockedByOs = false
@@ -193,6 +198,7 @@ class BrokenPhoneService : Service() {
                 fontId = prefs.fontId,
                 accentHex = prefs.accentHex,
                 remoteMode = prefs.remoteTailscaleMode,
+                lanInterfaceMode = prefs.lanInterfaceMode,
                 clipSyncImages = prefs.clipSyncImages,
                 clipIgnoreSensitive = prefs.clipIgnoreSensitive,
                 clipCompressOnBluetooth = prefs.clipCompressOnBluetooth,
@@ -219,7 +225,7 @@ class BrokenPhoneService : Service() {
                 val cur = _state.value
                 _state.value = cur.copy(rmsLevel = rms, encodeUs = encUs)
                 if (prefs.showOverlayPill && cur.isLiveStreaming) {
-                    val lbl = if (phoneMuted) "PC Mic MUTED" else "PC Mic LIVE • ${cur.transport.label}"
+                    val lbl = if (phoneMuted) "PC Mic MUTED" else "PC Mic LIVE • ${cur.transportLabel}"
                     overlayPill.update(true, lbl, phoneMuted, rms)
                 }
                 val now = System.currentTimeMillis()
@@ -266,20 +272,33 @@ class BrokenPhoneService : Service() {
             onHeartbeatFlags = { roleActive, wantCapture ->
                 // Self-healing sync on every 1s PC PING so dropped UDP CMD_CAPTURE never leaves phone stuck in Standby!
                 val newRole = if (roleActive) "ACTIVE" else "STANDBY"
-                val stateChanged = (assignedRole != newRole) || (pcWantsCapture != wantCapture)
+                val stateChanged = (assignedRole != newRole) || (pcWantsCapture != wantCapture) || !roleConfirmedByPc
                 assignedRole = newRole
+                roleConfirmedByPc = true
                 pcWantsCapture = wantCapture
                 if (wantCapture && yieldCoordinator.isYielded()) {
                     yieldCoordinator.refreshSystemCallState()
                 }
                 val shouldBeStreaming = prefs.masterEnabled && roleActive && wantCapture && !yieldCoordinator.isYielded()
                 if (stateChanged || (shouldBeStreaming && !captureEngine.isCapturing && !bgMicBlockedByOs)) {
-                    updateState { copy(role = assignedRole, pcRequestedCapture = pcWantsCapture) }
+                    updateState {
+                        copy(
+                            role = assignedRole,
+                            roleConfirmed = true,
+                            pcRequestedCapture = pcWantsCapture,
+                            statusDetail = buildStatusSummary(connected, transportLabel, pcName)
+                        )
+                    }
                     applyEffectiveCaptureState()
                     pushPhoneStatus(captureEngine.lastEncodeUs)
+                    refreshNotification(force = stateChanged)
                 }
             },
             onConnectionChanged = { connected, transport, pcName, rtt ->
+                val wasConnected = _state.value.connected
+                val prevTransport = _state.value.transport
+                val label = if (connected) transportManager.currentTransportLabel else TransportKind.NONE.label
+                val prevLabel = _state.value.transportLabel
                 if (connected && prefs.masterEnabled) {
                     // Hold lightweight Standby PARTIAL_WAKE_LOCK strictly while linked to PC
                     // so Android never suspends UDP heartbeat/CMD_CAPTURE when the screen turns off.
@@ -289,23 +308,38 @@ class BrokenPhoneService : Service() {
                     releaseStandbyWakeLock()
                     pcWantsCapture = false
                     assignedRole = "STANDBY"
+                    roleConfirmedByPc = false
                     applyEffectiveCaptureState()
                 }
+                val resolvedPcName = if (connected) pcName else ""
+                val displayRtt = if (connected) kotlin.math.round(rtt * 2.0) / 2.0 else 0.0
                 updateState {
                     copy(
                         connected = connected,
                         transport = transport,
-                        hasDataLane = transportManager.hasReliableDataLane,
-                        hasFileLane = transportManager.hasBulkFileLane,
-                        pcName = pcName,
-                        rttMs = rtt,
-                        statusDetail = buildStatusSummary(connected, transport, pcName)
+                        transportLabel = label,
+                        hasDataLane = if (connected) transportManager.hasReliableDataLane else false,
+                        hasFileLane = if (connected) transportManager.hasBulkFileLane else false,
+                        pcName = resolvedPcName,
+                        role = assignedRole,
+                        roleConfirmed = if (connected) roleConfirmedByPc else false,
+                        rttMs = displayRtt,
+                        statusDetail = buildStatusSummary(connected, label, resolvedPcName)
                     )
                 }
-                refreshNotification(force = false)
+                val importantTransition = (wasConnected != connected) || (prevTransport != transport) || (prevLabel != label)
+                if (importantTransition) {
+                    BrokenPhoneTileService.requestTileUpdate(this)
+                }
+                refreshNotification(force = importantTransition)
             },
             onWakeSignal = {
                 acquireWakeBurst(12_000L)
+            },
+            onReliableLaneReady = {
+                if (::clipboardSyncManager.isInitialized) {
+                    clipboardSyncManager.flushPendingIfAny()
+                }
             }
         )
 
@@ -367,9 +401,14 @@ class BrokenPhoneService : Service() {
             ACTION_REFRESH_SETTINGS -> {
                 captureEngine.codec = prefs.codec
                 captureEngine.useHardwareNs = prefs.hardwareNoiseSuppressor
-                updateState { copy(remoteMode = prefs.remoteTailscaleMode) }
+                updateState {
+                    copy(
+                        remoteMode = prefs.remoteTailscaleMode,
+                        lanInterfaceMode = prefs.lanInterfaceMode
+                    )
+                }
                 if (!prefs.showOverlayPill) overlayPill.hide()
-                if (prefs.masterEnabled) transportManager.triggerImmediateReconnect()
+                if (prefs.masterEnabled) transportManager.triggerImmediateReconnect(forceReprobeLan = true)
                 return START_STICKY
             }
             else -> {
@@ -415,7 +454,8 @@ class BrokenPhoneService : Service() {
             copy(
                 masterOn = true,
                 remoteMode = prefs.remoteTailscaleMode,
-                statusDetail = if (connected) statusDetail else "Searching for PC (USB / Wi-Fi / Tailscale / BT)..."
+                lanInterfaceMode = prefs.lanInterfaceMode,
+                statusDetail = if (connected) statusDetail else "Waiting for Wi-Fi, Hotspot, USB, Tailscale, or Bluetooth..."
             )
         }
         BrokenPhoneTileService.requestTileUpdate(this)
@@ -426,6 +466,7 @@ class BrokenPhoneService : Service() {
         prefs.masterEnabled = false
         pcWantsCapture = false
         assignedRole = "STANDBY"
+        roleConfirmedByPc = false
         micFgsCurrentlyHeld = false
         bgMicBlockedByOs = false
         captureEngine.stopAndReleaseSync()
@@ -446,6 +487,7 @@ class BrokenPhoneService : Service() {
             fontId = prefs.fontId,
             accentHex = prefs.accentHex,
             remoteMode = prefs.remoteTailscaleMode,
+            lanInterfaceMode = prefs.lanInterfaceMode,
             clipSyncImages = prefs.clipSyncImages,
             clipIgnoreSensitive = prefs.clipIgnoreSensitive,
             clipCompressOnBluetooth = prefs.clipCompressOnBluetooth,
@@ -476,6 +518,21 @@ class BrokenPhoneService : Service() {
         refreshNotification(force = true)
     }
 
+    fun setLanInterfaceMode(mode: String) {
+        prefs.lanInterfaceMode = mode
+        val clean = prefs.lanInterfaceMode
+        updateState { copy(lanInterfaceMode = clean) }
+        if (prefs.masterEnabled) {
+            transportManager.triggerImmediateReconnect(forceReprobeLan = true)
+        }
+    }
+
+    fun forceReconnectNow() {
+        if (prefs.masterEnabled) {
+            transportManager.triggerImmediateReconnect(forceReprobeLan = true)
+        }
+    }
+
     fun setFeatureToggles(mic: Boolean? = null, clipboard: Boolean? = null, files: Boolean? = null) {
         val nextMic = mic ?: prefs.micEnabled
         val nextClip = clipboard ?: prefs.clipboardEnabled
@@ -496,7 +553,7 @@ class BrokenPhoneService : Service() {
                 micEnabled = nextMic,
                 clipboardEnabled = nextClip,
                 filesEnabled = nextFiles,
-                statusDetail = buildStatusSummary(connected, transport, pcName)
+                statusDetail = buildStatusSummary(connected, transportLabel, pcName)
             )
         }
         val pkt = BmicPacket.createJson(ProtocolConstants.TYPE_FEATURE_SYNC, prefs.buildFeaturesJson(), transportManager.nextSequence())
@@ -709,7 +766,7 @@ class BrokenPhoneService : Service() {
                     micEnabled = nextMic,
                     clipboardEnabled = nextClip,
                     filesEnabled = nextFiles,
-                    statusDetail = buildStatusSummary(connected, transport, pcName)
+                    statusDetail = buildStatusSummary(connected, transportLabel, pcName)
                 )
             }
             refreshNotification(force = true)
@@ -742,6 +799,7 @@ class BrokenPhoneService : Service() {
             ProtocolConstants.TYPE_HELLO_ACK -> {
                 val j = pkt.payloadAsJson() ?: return
                 assignedRole = j.optString("role", "ACTIVE")
+                roleConfirmedByPc = true
                 pcWantsCapture = j.optBoolean("captureActive", false)
                 pcCaptureReason = ""
                 reconcileFeaturesFromJson(j.optJSONObject("features"))
@@ -750,21 +808,38 @@ class BrokenPhoneService : Service() {
                 if (pcWantsCapture && yieldCoordinator.isYielded()) {
                     yieldCoordinator.refreshSystemCallState()
                 }
-                updateState { copy(role = assignedRole, pcRequestedCapture = pcWantsCapture) }
+                updateState {
+                    copy(
+                        role = assignedRole,
+                        roleConfirmed = true,
+                        pcRequestedCapture = pcWantsCapture,
+                        statusDetail = buildStatusSummary(connected, transportLabel, pcName)
+                    )
+                }
                 applyEffectiveCaptureState()
                 pushPhoneStatus(captureEngine.lastEncodeUs)
+                refreshNotification(force = true)
             }
             ProtocolConstants.TYPE_CMD_CAPTURE -> {
                 val j = pkt.payloadAsJson() ?: return
                 assignedRole = j.optString("role", assignedRole)
+                roleConfirmedByPc = true
                 pcWantsCapture = j.optBoolean("capture", false)
                 pcCaptureReason = j.optString("reason", "")
                 if (pcWantsCapture && yieldCoordinator.isYielded()) {
                     yieldCoordinator.refreshSystemCallState()
                 }
-                updateState { copy(role = assignedRole, pcRequestedCapture = pcWantsCapture) }
+                updateState {
+                    copy(
+                        role = assignedRole,
+                        roleConfirmed = true,
+                        pcRequestedCapture = pcWantsCapture,
+                        statusDetail = buildStatusSummary(connected, transportLabel, pcName)
+                    )
+                }
                 applyEffectiveCaptureState()
                 pushPhoneStatus(captureEngine.lastEncodeUs)
+                refreshNotification(force = true)
             }
             ProtocolConstants.TYPE_FEATURE_SYNC -> reconcileFeaturesFromJson(pkt.payloadAsJson())
             ProtocolConstants.TYPE_APPEARANCE_SYNC -> reconcileAppearanceFromJson(pkt.payloadAsJson())
@@ -801,11 +876,11 @@ class BrokenPhoneService : Service() {
                     copy(
                         isLiveStreaming = true,
                         bgMicBlockedHint = false,
-                        statusDetail = buildStatusSummary(connected, transport, pcName)
+                        statusDetail = buildStatusSummary(connected, transportLabel, pcName)
                     )
                 }
                 if (prefs.showOverlayPill) {
-                    overlayPill.update(true, "PC Mic LIVE • ${transportManager.currentTransport.label}", phoneMuted, 0f)
+                    overlayPill.update(true, "PC Mic LIVE • ${transportManager.currentTransportLabel}", phoneMuted, 0f)
                 }
             } else {
                 releaseStreamLocks()
@@ -822,7 +897,7 @@ class BrokenPhoneService : Service() {
                 copy(
                     isLiveStreaming = false,
                     rmsLevel = 0f,
-                    statusDetail = buildStatusSummary(connected, transport, pcName)
+                    statusDetail = buildStatusSummary(connected, transportLabel, pcName)
                 )
             }
             refreshNotification(force = true)
@@ -832,7 +907,7 @@ class BrokenPhoneService : Service() {
                 copy(
                     isLiveStreaming = false,
                     rmsLevel = 0f,
-                    statusDetail = buildStatusSummary(connected, transport, pcName)
+                    statusDetail = buildStatusSummary(connected, transportLabel, pcName)
                 )
             }
             refreshNotification(force = false)
@@ -1064,21 +1139,22 @@ class BrokenPhoneService : Service() {
         transportManager.sendPacket(BmicPacket.createJson(ProtocolConstants.TYPE_STATUS, json))
     }
 
-    private fun buildStatusSummary(connected: Boolean, transport: TransportKind, pcName: String): String {
+    private fun buildStatusSummary(connected: Boolean, transportLabel: String, pcName: String): String {
         val target = pcName.ifBlank { "PC" }
         return when {
             !prefs.masterEnabled -> "BrokenPhone is OFF"
-            !connected -> "Waiting for PC nearby..."
-            bgMicBlockedByOs -> "Tap to open BrokenPhone once to arm background mic"
-            yieldCoordinator.isYielded() -> "Paused — ${yieldCoordinator.yieldReason()} using mic"
-            phoneMuted -> "Muted • Connected to $target (${transport.label})"
+            !connected -> "Waiting for Wi-Fi, Hotspot, USB, Tailscale, or Bluetooth..."
+            bgMicBlockedByOs -> "Connected to $target ($transportLabel) — Tap to arm background mic"
+            yieldCoordinator.isYielded() -> "${yieldCoordinator.yieldReason()} using mic · Clipboard & Files active"
+            phoneMuted -> "Connected to $target ($transportLabel) · Mic muted"
             captureEngine.isCapturing -> {
                 val appPart = if (pcCaptureReason.isNotBlank()) " → $pcCaptureReason" else ""
-                "LIVE • Streaming to $target (${transport.label})$appPart"
+                "Streaming mic via $transportLabel$appPart"
             }
-            !assignedRole.equals("ACTIVE", ignoreCase = true) -> "Standby — Another phone is active on $target"
-            !prefs.micEnabled -> "Connected • $target (${transport.label}) — Mic disabled"
-            else -> "Standby • $target (${transport.label}) — Phone mic FREE"
+            roleConfirmedByPc && !assignedRole.equals("ACTIVE", ignoreCase = true) ->
+                "Another phone is active for mic on $target"
+            !prefs.micEnabled -> "Clipboard & Files active · Mic disabled"
+            else -> "Ready · Mic free · Clipboard & Files active"
         }
     }
 
@@ -1106,13 +1182,16 @@ class BrokenPhoneService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val targetPc = st.pcName.ifBlank { "PC" }
+        val linkTag = st.transportLabel.ifBlank { st.transport.label }
         val title = when {
-            st.bgMicBlockedHint -> "BrokenPhone — Tap Once to Arm Mic"
-            st.isYielded -> "BrokenPhone PAUSED (${st.yieldedBy})"
-            st.isMuted -> "BrokenPhone MUTED"
-            st.isLiveStreaming -> "BrokenPhone LIVE → ${st.pcName.ifBlank { "PC" }}"
-            st.connected -> "BrokenPhone Standby (Mic Free)"
-            else -> "BrokenPhone Armed (Waiting for PC)"
+            !st.connected -> "BrokenPhone · Searching for PC"
+            st.bgMicBlockedHint -> "Connected · $targetPc (Arm Mic)"
+            st.isLiveStreaming -> "LIVE · Connected to $targetPc ($linkTag)"
+            st.isMuted -> "Connected · $targetPc (Muted)"
+            st.isYielded -> "Connected · $targetPc (Mic Paused)"
+            st.roleConfirmed && !st.role.equals("ACTIVE", ignoreCase = true) -> "Connected · $targetPc (Standby)"
+            else -> "Connected · $targetPc ($linkTag)"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -1129,10 +1208,13 @@ class BrokenPhoneService : Service() {
 
     private fun refreshNotification(force: Boolean) {
         val st = _state.value
-        val sig = "${st.bgMicBlockedHint}|${st.isYielded}|${st.isMuted}|${st.isLiveStreaming}|${st.connected}|${st.statusDetail}|$phoneMuted"
+        val stateKey = "${st.connected}|${st.pcName}|${st.transportLabel}|${st.role}|${st.roleConfirmed}|${st.isLiveStreaming}|${st.isMuted}|${st.isYielded}|${st.bgMicBlockedHint}"
+        val sig = "$stateKey|${st.statusDetail}|$phoneMuted"
         val now = System.currentTimeMillis()
-        if (!force && sig == lastNotifSignature) return
-        if (!force && now - lastNotifUpdateMs < 900L) return
+        val stateChanged = stateKey != lastNotifStateKey
+        if (!force && !stateChanged && sig == lastNotifSignature) return
+        if (!force && !stateChanged && now - lastNotifUpdateMs < 900L) return
+        lastNotifStateKey = stateKey
         lastNotifSignature = sig
         lastNotifUpdateMs = now
         try {

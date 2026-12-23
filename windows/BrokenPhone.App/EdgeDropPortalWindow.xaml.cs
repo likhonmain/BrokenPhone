@@ -4,9 +4,11 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 using BrokenPhone.Core.Clipboard;
 using BrokenPhone.Core.Files;
 using BrokenPhone.Core.Transports;
+using Microsoft.Win32;
 using WpfDragEventArgs = System.Windows.DragEventArgs;
 using WpfMouseEventArgs = System.Windows.Input.MouseEventArgs;
 using WpfPoint = System.Windows.Point;
@@ -27,12 +29,15 @@ public partial class EdgeDropPortalWindow : Window
     private readonly Action<string, string, bool> _toast;
     private readonly Action _pickFilesAction;
     private readonly Action _openDashboardAction;
+    private readonly DispatcherTimer _topmostWatchdog;
+    private readonly DispatcherTimer _collapseDelayTimer;
 
     private bool _expanded;
     private bool _isDraggingDock;
     private bool _didMoveDock;
     private WpfPoint _dragOriginScreen;
     private double _dragOriginTop;
+    private Rect _lastWorkArea;
 
     public EdgeDropPortalWindow(
         TransportOrchestrator orchestrator,
@@ -50,15 +55,51 @@ public partial class EdgeDropPortalWindow : Window
         _pickFilesAction = pickFilesAction;
         _openDashboardAction = openDashboardAction;
 
+        _topmostWatchdog = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(1500)
+        };
+        _topmostWatchdog.Tick += (_, _) => EnforceVisibilityWatchdog();
+
+        _collapseDelayTimer = new DispatcherTimer(DispatcherPriority.Normal)
+        {
+            Interval = TimeSpan.FromMilliseconds(180)
+        };
+        _collapseDelayTimer.Tick += (_, _) =>
+        {
+            _collapseDelayTimer.Stop();
+            if (!_expanded) return;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero && NativeMethods.IsCursorInsideWindow(hwnd, marginPx: 8))
+                return;
+            SetExpanded(false);
+        };
+
         SourceInitialized += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            int ex = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
-            NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE,
-                ex | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE);
+            NativeMethods.DetachOwnerAndEnforceTopmost(hwnd);
         };
 
         Loaded += (_, _) => ApplyConfigLayout();
+        SystemEvents.DisplaySettingsChanged += OnDisplayOrSessionChanged;
+        SystemEvents.SessionSwitch += OnSessionSwitch;
+        Closed += (_, _) =>
+        {
+            _topmostWatchdog.Stop();
+            _collapseDelayTimer.Stop();
+            SystemEvents.DisplaySettingsChanged -= OnDisplayOrSessionChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+        };
+    }
+
+    private void OnDisplayOrSessionChanged(object? sender, EventArgs e)
+        => Dispatcher.BeginInvoke(ApplyConfigLayout);
+
+    private void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
+            Dispatcher.BeginInvoke(ApplyConfigLayout);
     }
 
     public void UpdateLiveStatus(bool phoneConnected)
@@ -75,23 +116,68 @@ public partial class EdgeDropPortalWindow : Window
 
         if (!shouldShow)
         {
+            _topmostWatchdog.Stop();
+            _collapseDelayTimer.Stop();
             if (IsVisible) Hide();
             return;
         }
 
+        _collapseDelayTimer.Stop();
         SetExpanded(false);
         if (!IsVisible) Show();
-        EnsureTopmostVisible();
+        EnsureTopmostVisible(forceRefresh: true);
+        if (!_topmostWatchdog.IsEnabled)
+            _topmostWatchdog.Start();
     }
 
-    private void EnsureTopmostVisible()
+    private void EnforceVisibilityWatchdog()
+    {
+        if (!IsVisible || _isDraggingDock) return;
+        bool shouldShow = _orchestrator.MasterEnabled &&
+                          _orchestrator.Config.FilesEnabled &&
+                          _orchestrator.Config.EnableEdgeDropPortal;
+        if (!shouldShow)
+        {
+            _topmostWatchdog.Stop();
+            Hide();
+            return;
+        }
+
+        try
+        {
+            var wa = SystemParameters.WorkArea;
+            if (_lastWorkArea != wa)
+            {
+                _lastWorkArea = wa;
+                if (!_expanded)
+                    SetExpanded(false);
+            }
+
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+            if (NativeMethods.IsForegroundExclusiveFullscreen(hwnd)) return;
+
+            if (NativeMethods.IsBuriedBehindNormalWindow(hwnd))
+            {
+                NativeMethods.ForceRefreshTopmostNoActivate(hwnd);
+            }
+        }
+        catch { }
+    }
+
+    private void EnsureTopmostVisible(bool forceRefresh = false)
     {
         try
         {
             Topmost = true;
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
-                NativeMethods.EnsureTopmostNoActivate(hwnd);
+            {
+                if (forceRefresh)
+                    NativeMethods.ForceRefreshTopmostNoActivate(hwnd);
+                else
+                    NativeMethods.EnsureTopmostNoActivate(hwnd);
+            }
         }
         catch { }
     }
@@ -101,6 +187,7 @@ public partial class EdgeDropPortalWindow : Window
         _expanded = expanded;
         bool rightSide = _orchestrator.Config.EdgePortalRightSide;
         var wa = SystemParameters.WorkArea;
+        _lastWorkArea = wa;
 
         double defaultTop = wa.Top + (wa.Height - 102) * 0.44;
         double savedTop = _orchestrator.Config.DropDockTop is double t && !double.IsNaN(t)
@@ -159,7 +246,8 @@ public partial class EdgeDropPortalWindow : Window
     {
         if (!_isDraggingDock || e.LeftButton != MouseButtonState.Pressed) return;
         WpfPoint cur = PointToScreen(e.GetPosition(this));
-        double dy = cur.Y - _dragOriginScreen.Y;
+        double dpiY = Math.Max(0.5, VisualTreeHelper.GetDpi(this).DpiScaleY);
+        double dy = (cur.Y - _dragOriginScreen.Y) / dpiY;
         if (Math.Abs(dy) > 4)
         {
             _didMoveDock = true;
@@ -224,11 +312,13 @@ public partial class EdgeDropPortalWindow : Window
 
     private void Portal_DragEnter(object sender, WpfDragEventArgs e)
     {
+        _collapseDelayTimer.Stop();
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop) ||
             e.Data.GetDataPresent(System.Windows.DataFormats.UnicodeText))
         {
             e.Effects = System.Windows.DragDropEffects.Copy;
-            SetExpanded(true);
+            if (!_expanded)
+                SetExpanded(true);
             EnsureTopmostVisible();
         }
         else
@@ -240,6 +330,7 @@ public partial class EdgeDropPortalWindow : Window
 
     private void Portal_DragOver(object sender, WpfDragEventArgs e)
     {
+        _collapseDelayTimer.Stop();
         if (e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop) ||
             e.Data.GetDataPresent(System.Windows.DataFormats.UnicodeText))
         {
@@ -254,11 +345,16 @@ public partial class EdgeDropPortalWindow : Window
 
     private void Portal_DragLeave(object sender, WpfDragEventArgs e)
     {
-        if (_expanded) SetExpanded(false);
+        if (_expanded)
+        {
+            _collapseDelayTimer.Stop();
+            _collapseDelayTimer.Start();
+        }
     }
 
     private async void Portal_Drop(object sender, WpfDragEventArgs e)
     {
+        _collapseDelayTimer.Stop();
         SetExpanded(false);
         e.Handled = true;
 
@@ -269,7 +365,8 @@ public partial class EdgeDropPortalWindow : Window
                 if (e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] files && files.Length > 0)
                 {
                     var (ok, msg) = await _fileEngine.SendFilesToPhoneAsync(files);
-                    _toast(ok ? "Sent to Phone" : "Send Failed", msg, !ok);
+                    if (!ok)
+                        _toast("Send Failed", msg, true);
                 }
             }
             else if (e.Data.GetDataPresent(System.Windows.DataFormats.UnicodeText))
@@ -283,6 +380,9 @@ public partial class EdgeDropPortalWindow : Window
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _toast("Send Failed", ex.Message, true);
+        }
     }
 }

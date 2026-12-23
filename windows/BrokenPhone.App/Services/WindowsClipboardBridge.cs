@@ -23,10 +23,23 @@ public sealed class WindowsClipboardBridge : IDisposable
     private readonly ClipboardSyncEngine _engine;
     private readonly Dispatcher _dispatcher;
     private HwndSource? _listenerHost;
+    private DispatcherTimer? _suppressTimer;
+    private DispatcherTimer? _localChangeTimer;
+    private DispatcherTimer? _remoteRetryTimer;
+    private DispatcherTimer? _remoteImageRetryTimer;
+    private string? _pendingRemoteText;
+    private int _pendingRemoteAttempts;
+    private long _pendingRemoteStartTick;
+    private byte[]? _pendingRemoteImageBytes;
+    private string _pendingRemoteImageMime = "image/png";
+    private int _pendingRemoteImageAttempts;
+    private long _pendingRemoteImageStartTick;
+    private long _remoteWriteGen;
+    private long _lastBlockerAlertTick;
     private volatile bool _suppressLocalEvent;
-    private long _lastLocalEventTick;
 
     public event Action<string>? RemoteClipApplied;
+    public event Action<string>? ClipboardLockContentionDetected;
 
     public WindowsClipboardBridge(TransportOrchestrator orchestrator, ClipboardSyncEngine engine, Dispatcher dispatcher)
     {
@@ -52,6 +65,35 @@ public sealed class WindowsClipboardBridge : IDisposable
             _listenerHost = new HwndSource(p);
             _listenerHost.AddHook(WndProc);
             NativeMethods.AddClipboardFormatListener(_listenerHost.Handle);
+
+            _suppressTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(260)
+            };
+            _suppressTimer.Tick += (_, _) =>
+            {
+                _suppressTimer.Stop();
+                _suppressLocalEvent = false;
+            };
+
+            // Trailing-edge 45ms coalesce: apps like Terminal, Chrome, and Electron often fire two
+            // WM_CLIPBOARDUPDATE events 10-30ms apart (clear -> write); coalescing guarantees we always
+            // read the final settled clipboard without dropping rapid updates!
+            _localChangeTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(45)
+            };
+            _localChangeTimer.Tick += (_, _) =>
+            {
+                _localChangeTimer.Stop();
+                HandleLocalClipboardChanged();
+            };
+
+            _remoteRetryTimer = new DispatcherTimer(DispatcherPriority.Send, _dispatcher);
+            _remoteRetryTimer.Tick += (_, _) => RetryPendingRemoteTextTick();
+
+            _remoteImageRetryTimer = new DispatcherTimer(DispatcherPriority.Send, _dispatcher);
+            _remoteImageRetryTimer.Tick += (_, _) => RetryPendingRemoteImageTick();
         });
     }
 
@@ -63,12 +105,8 @@ public sealed class WindowsClipboardBridge : IDisposable
         {
             if (!_suppressLocalEvent && _orchestrator.MasterEnabled && _orchestrator.Config.ClipboardEnabled)
             {
-                long now = Environment.TickCount64;
-                if (now - _lastLocalEventTick >= 120)
-                {
-                    _lastLocalEventTick = now;
-                    _dispatcher.BeginInvoke(DispatcherPriority.Background, HandleLocalClipboardChanged);
-                }
+                _localChangeTimer?.Stop();
+                _localChangeTimer?.Start();
             }
         }
         return IntPtr.Zero;
@@ -163,60 +201,246 @@ public sealed class WindowsClipboardBridge : IDisposable
 
     private void OnRemoteTextReceived(string text)
     {
-        _dispatcher.BeginInvoke(() =>
+        long gen = Interlocked.Increment(ref _remoteWriteGen);
+        _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
         {
-            _suppressLocalEvent = true;
-            try
+            if (gen != Volatile.Read(ref _remoteWriteGen))
+                return;
+
+            CancelPendingRemoteWrites();
+
+            if (TryApplyRemoteTextImmediate(text))
             {
-                RetrySta(() =>
-                {
-                    System.Windows.Clipboard.SetText(text);
-                    return true;
-                });
                 RemoteClipApplied?.Invoke("Synced text from phone");
             }
-            finally
+            else
             {
-                ReleaseSuppressionLater();
+                // Another app (e.g. emulator clipboard bridge, download manager, Terminal, or Win+V)
+                // currently holds the Win32 clipboard lock: retry asynchronously for up to 8s without
+                // blocking the UI thread so the phone copy is never dropped!
+                _pendingRemoteText = text;
+                _pendingRemoteAttempts = 0;
+                _pendingRemoteStartTick = Environment.TickCount64;
+                if (_remoteRetryTimer != null)
+                {
+                    _remoteRetryTimer.Interval = TimeSpan.FromMilliseconds(20);
+                    _remoteRetryTimer.Start();
+                }
             }
         });
     }
 
-    private void OnRemoteImageReceived(byte[] bytes, string mimeType)
+    private void CancelPendingRemoteWrites()
     {
-        _dispatcher.BeginInvoke(() =>
+        _remoteRetryTimer?.Stop();
+        _pendingRemoteText = null;
+        _pendingRemoteAttempts = 0;
+        _remoteImageRetryTimer?.Stop();
+        _pendingRemoteImageBytes = null;
+        _pendingRemoteImageAttempts = 0;
+    }
+
+    private void NotifyIfClipboardHeldByExternalApp(long startTick)
+    {
+        long now = Environment.TickCount64;
+        if (now - startTick < 600 || now - _lastBlockerAlertTick < 30_000) return;
+        string blocker = NativeMethods.GetOpenClipboardBlockerName();
+        if (!string.IsNullOrWhiteSpace(blocker))
         {
+            _lastBlockerAlertTick = now;
+            ClipboardLockContentionDetected?.Invoke(blocker);
+        }
+    }
+
+    private bool TryApplyRemoteTextImmediate(string text)
+    {
+        _suppressLocalEvent = true;
+        _suppressTimer?.Stop();
+        try
+        {
+            // Pass IntPtr.Zero so Windows owns the global CF_UNICODETEXT memory directly:
+            // zero OLE/COM callback into BrokenPhone, zero hidden-window lifetime coupling,
+            // and immediate [Locale,Text] recording in Windows 11 Win+V Clipboard History.
+            for (int i = 0; i < 5; i++)
+            {
+                if (NativeMethods.TrySetClipboardTextNative(IntPtr.Zero, text))
+                    return true;
+                if (i < 4) Thread.Sleep(5);
+            }
+            return false;
+        }
+        finally
+        {
+            ReleaseSuppressionLater();
+        }
+    }
+
+    private void RetryPendingRemoteTextTick()
+    {
+        _remoteRetryTimer?.Stop();
+        string? text = _pendingRemoteText;
+        if (text == null) return;
+
+        if (TryApplyRemoteTextImmediate(text))
+        {
+            _pendingRemoteText = null;
+            _pendingRemoteAttempts = 0;
+            RemoteClipApplied?.Invoke("Synced text from phone");
+            return;
+        }
+
+        _pendingRemoteAttempts++;
+        NotifyIfClipboardHeldByExternalApp(_pendingRemoteStartTick);
+        long elapsedMs = Environment.TickCount64 - _pendingRemoteStartTick;
+
+        if (elapsedMs >= 8000 || _pendingRemoteAttempts >= 50)
+        {
+            // Final fallback via WPF OLE Clipboard API
+            _pendingRemoteText = null;
+            _pendingRemoteAttempts = 0;
             _suppressLocalEvent = true;
+            _suppressTimer?.Stop();
             try
             {
-                using var ms = new MemoryStream(bytes);
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.StreamSource = ms;
-                bmp.EndInit();
-                bmp.Freeze();
-
-                var dataObj = new System.Windows.DataObject();
-                dataObj.SetImage(bmp);
-                if (mimeType.Contains("png", StringComparison.OrdinalIgnoreCase))
+                bool ok = RetrySta(() =>
                 {
-                    dataObj.SetData("PNG", new MemoryStream(bytes));
-                }
-
-                RetrySta(() =>
-                {
-                    System.Windows.Clipboard.SetDataObject(dataObj, true);
+                    System.Windows.Clipboard.SetText(text);
                     return true;
                 });
-                RemoteClipApplied?.Invoke($"Synced image ({ClipboardSyncEngine.FormatBytes(bytes.Length)}) from phone");
+                if (ok) RemoteClipApplied?.Invoke("Synced text from phone");
             }
-            catch { }
             finally
             {
                 ReleaseSuppressionLater();
             }
+            return;
+        }
+
+        if (_remoteRetryTimer != null)
+        {
+            int nextMs = _pendingRemoteAttempts switch
+            {
+                <= 3 => 25,
+                <= 8 => 50,
+                <= 18 => 100,
+                _ => 250
+            };
+            _remoteRetryTimer.Interval = TimeSpan.FromMilliseconds(nextMs);
+            _remoteRetryTimer.Start();
+        }
+    }
+
+    private void OnRemoteImageReceived(byte[] bytes, string mimeType)
+    {
+        long gen = Interlocked.Increment(ref _remoteWriteGen);
+        _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+        {
+            if (gen != Volatile.Read(ref _remoteWriteGen))
+                return;
+
+            CancelPendingRemoteWrites();
+
+            if (TryApplyRemoteImageOnce(bytes, mimeType, retries: 3))
+            {
+                RemoteClipApplied?.Invoke($"Synced image ({ClipboardSyncEngine.FormatBytes(bytes.Length)}) from phone");
+            }
+            else
+            {
+                _pendingRemoteImageBytes = bytes;
+                _pendingRemoteImageMime = mimeType;
+                _pendingRemoteImageAttempts = 0;
+                _pendingRemoteImageStartTick = Environment.TickCount64;
+                if (_remoteImageRetryTimer != null)
+                {
+                    _remoteImageRetryTimer.Interval = TimeSpan.FromMilliseconds(30);
+                    _remoteImageRetryTimer.Start();
+                }
+            }
         });
+    }
+
+    private bool TryApplyRemoteImageOnce(byte[] bytes, string mimeType, int retries)
+    {
+        _suppressLocalEvent = true;
+        _suppressTimer?.Stop();
+        try
+        {
+            using var ms = new MemoryStream(bytes);
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = ms;
+            bmp.EndInit();
+            bmp.Freeze();
+
+            var dataObj = new System.Windows.DataObject();
+            dataObj.SetImage(bmp);
+            if (mimeType.Contains("png", StringComparison.OrdinalIgnoreCase))
+            {
+                dataObj.SetData("PNG", new MemoryStream(bytes));
+            }
+
+            for (int i = 0; i < retries; i++)
+            {
+                try
+                {
+                    System.Windows.Clipboard.SetDataObject(dataObj, true);
+                    return true;
+                }
+                catch
+                {
+                    if (i + 1 < retries) Thread.Sleep(10);
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            ReleaseSuppressionLater();
+        }
+    }
+
+    private void RetryPendingRemoteImageTick()
+    {
+        _remoteImageRetryTimer?.Stop();
+        byte[]? bytes = _pendingRemoteImageBytes;
+        if (bytes == null) return;
+
+        if (TryApplyRemoteImageOnce(bytes, _pendingRemoteImageMime, retries: 2))
+        {
+            _pendingRemoteImageBytes = null;
+            _pendingRemoteImageAttempts = 0;
+            RemoteClipApplied?.Invoke($"Synced image ({ClipboardSyncEngine.FormatBytes(bytes.Length)}) from phone");
+            return;
+        }
+
+        _pendingRemoteImageAttempts++;
+        NotifyIfClipboardHeldByExternalApp(_pendingRemoteImageStartTick);
+        long elapsedMs = Environment.TickCount64 - _pendingRemoteImageStartTick;
+
+        if (elapsedMs >= 8000 || _pendingRemoteImageAttempts >= 45)
+        {
+            _pendingRemoteImageBytes = null;
+            _pendingRemoteImageAttempts = 0;
+            return;
+        }
+
+        if (_remoteImageRetryTimer != null)
+        {
+            int nextMs = _pendingRemoteImageAttempts switch
+            {
+                <= 3 => 35,
+                <= 8 => 70,
+                <= 18 => 140,
+                _ => 250
+            };
+            _remoteImageRetryTimer.Interval = TimeSpan.FromMilliseconds(nextMs);
+            _remoteImageRetryTimer.Start();
+        }
     }
 
     public bool CopyFilesToWindowsClipboard(IEnumerable<string> paths)
@@ -252,7 +476,10 @@ public sealed class WindowsClipboardBridge : IDisposable
         if (string.IsNullOrEmpty(text)) return false;
         return _dispatcher.Invoke(() =>
         {
+            if (TryApplyRemoteTextImmediate(text))
+                return true;
             _suppressLocalEvent = true;
+            _suppressTimer?.Stop();
             try
             {
                 return RetrySta(() =>
@@ -314,7 +541,13 @@ public sealed class WindowsClipboardBridge : IDisposable
 
     private void ReleaseSuppressionLater()
     {
-        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        if (_suppressTimer != null)
+        {
+            _suppressTimer.Stop();
+            _suppressTimer.Start();
+            return;
+        }
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
         t.Tick += (_, _) =>
         {
             t.Stop();
@@ -363,6 +596,10 @@ public sealed class WindowsClipboardBridge : IDisposable
             {
                 _dispatcher.Invoke(() =>
                 {
+                    _suppressTimer?.Stop();
+                    _localChangeTimer?.Stop();
+                    _remoteRetryTimer?.Stop();
+                    _remoteImageRetryTimer?.Stop();
                     NativeMethods.RemoveClipboardFormatListener(_listenerHost.Handle);
                     _listenerHost.Dispose();
                     _listenerHost = null;

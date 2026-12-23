@@ -439,6 +439,154 @@ public class OrchestratorTests
         Assert.False(snapAPrimary.ConnectedPhones[1].IsActive);
     }
 
+    [Fact]
+    public async Task MasterOff_RepliesGoodbyeToTcpAndUdpHello_InsteadOfHangingClient()
+    {
+        var cfg = new AppConfig
+        {
+            DisablePersistence = true,
+            MasterEnabled = false,
+            UdpPort = 49170,
+            TcpPort = 49171,
+            EnableBleBeacon = false,
+            EnableBluetoothRfcomm = false,
+            EnableUsbAdbBridge = false,
+            EnableLanDiscovery = false
+        };
+
+        using var orch = new TransportOrchestrator(cfg);
+        await orch.StartAsync(headless: true);
+
+        // 1) UDP HELLO when PC Master is OFF must promptly receive GOODBYE(PC_MASTER_OFF)
+        using var udp = new UdpClient(0);
+        var hello = BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+        {
+            DeviceId = "phone-master-off",
+            DeviceName = "OnePlus 15",
+            Transport = "LAN"
+        }, seq: 1).Serialize();
+        await udp.SendAsync(hello, hello.Length, new IPEndPoint(IPAddress.Loopback, cfg.UdpPort));
+        var udpReplyRaw = await ReceiveWithTimeoutAsync(udp, 2000);
+        Assert.True(BmicPacket.TryParse(udpReplyRaw, out var udpReply) && udpReply != null);
+        Assert.Equal(PacketType.Goodbye, udpReply!.Type);
+        Assert.Equal("PC_MASTER_OFF", udpReply.DeserializeJson<GoodbyePayload>()?.Reason);
+
+        // 2) TCP HELLO when PC Master is OFF must also receive GOODBYE(PC_MASTER_OFF) without hanging!
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, cfg.TcpPort);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(hello);
+        await stream.FlushAsync();
+
+        using var readCts = new CancellationTokenSource(2000);
+        var tcpReply = await BmicPacket.ReadFromStreamAsync(stream, readCts.Token);
+        Assert.NotNull(tcpReply);
+        Assert.Equal(PacketType.Goodbye, tcpReply!.Type);
+        Assert.Equal("PC_MASTER_OFF", tcpReply.DeserializeJson<GoodbyePayload>()?.Reason);
+    }
+
+    [Fact]
+    public async Task CompanionOnlyGhostPeer_DoesNotStealActiveRole_AndCleansUpOnDisconnect()
+    {
+        var cfg = new AppConfig
+        {
+            DisablePersistence = true,
+            MasterEnabled = true,
+            UdpPort = 49180,
+            TcpPort = 49181,
+            FilePort = 49183,
+            EnableBleBeacon = false,
+            EnableBluetoothRfcomm = false,
+            EnableUsbAdbBridge = false,
+            EnableLanDiscovery = false
+        };
+
+        using var orch = new TransportOrchestrator(cfg);
+        await orch.StartAsync(headless: true);
+
+        // 1) Device A opens ONLY a companion DATA socket (no primary audio link)
+        var dataTcp = new TcpClient();
+        await dataTcp.ConnectAsync(IPAddress.Loopback, cfg.TcpPort);
+        var dataStream = dataTcp.GetStream();
+        await dataStream.WriteAsync(BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+        {
+            DeviceId = "ghost-tablet",
+            DeviceName = "Tab S9",
+            Transport = "LAN",
+            Channel = "DATA"
+        }, seq: 1).Serialize());
+        _ = await BmicPacket.ReadFromStreamAsync(dataStream, CancellationToken.None);
+
+        // 2) Live Phone B connects PRIMARY UDP -> MUST become ACTIVE (not falsely relegated to STANDBY!)
+        using var phoneB = new UdpClient(0);
+        var helloB = BmicPacket.CreateJson(PacketType.Hello, new HelloPayload
+        {
+            DeviceId = "live-phone",
+            DeviceName = "OnePlus 15",
+            Transport = "LAN",
+            Channel = "PRIMARY"
+        }, seq: 1).Serialize();
+        await phoneB.SendAsync(helloB, helloB.Length, new IPEndPoint(IPAddress.Loopback, cfg.UdpPort));
+        var ackRaw = await ReceiveWithTimeoutAsync(phoneB, 2000);
+        Assert.True(BmicPacket.TryParse(ackRaw, out var ack) && ack != null);
+        var ackJson = ack!.DeserializeJson<HelloAckPayload>();
+        Assert.NotNull(ackJson);
+        Assert.Equal("ACTIVE", ackJson!.Role);
+        Assert.Equal("live-phone", orch.GetSnapshot().ActivePhoneId);
+
+        // 3) Disconnecting the companion-only ghost tablet removes it from ConnectedPhones cleanly
+        dataTcp.Dispose();
+        for (int i = 0; i < 20; i++)
+        {
+            if (orch.GetSnapshot().ConnectedPhones.All(p => p.DeviceId != "ghost-tablet")) break;
+            await Task.Delay(50);
+        }
+        Assert.DoesNotContain(orch.GetSnapshot().ConnectedPhones, p => p.DeviceId == "ghost-tablet");
+    }
+
+    [Fact]
+    public void NetworkInfoHelper_ResolvesLoopbackAndExcludesVirtualFromPrimary()
+    {
+        Assert.Equal("127.0.0.1", NetworkInfoHelper.GetBestLocalIpForRemote(IPAddress.Loopback));
+        Assert.True(NetworkInfoHelper.IsRemoteOnAnyActiveLocalSubnet(IPAddress.Loopback));
+        string primary = NetworkInfoHelper.GetPrimaryLanIpv4();
+        // On a host with real Wi-Fi/Ethernet, primary LAN IP should not be Tailscale CGNAT or APIPA
+        if (!string.IsNullOrEmpty(primary))
+        {
+            Assert.True(IPAddress.TryParse(primary, out var ip));
+            Assert.False(NetworkInfoHelper.IsTailscaleIp(ip!));
+            Assert.False(primary.StartsWith("169.254.", StringComparison.Ordinal));
+
+            string mac = NetworkInfoHelper.GetLocalMacForIp(primary);
+            Assert.Matches("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$", mac);
+        }
+        Assert.Equal("", NetworkInfoHelper.GetLocalMacForIp("127.0.0.1"));
+        Assert.Equal("", NetworkInfoHelper.GetLocalMacForIp("100.64.0.42"));
+        Assert.Equal("", NetworkInfoHelper.GetLocalMacForIp("not-an-ip"));
+    }
+
+    [Fact]
+    public void PairingPayload_IncludesLanMac_WhenPrimaryLanAvailable()
+    {
+        var cfg = new AppConfig
+        {
+            DisablePersistence = true,
+            MasterEnabled = true,
+            EnableBleBeacon = false,
+            EnableBluetoothRfcomm = false,
+            EnableUsbAdbBridge = false,
+            EnableLanDiscovery = false
+        };
+        using var orch = new TransportOrchestrator(cfg);
+        string json = orch.BuildPairingPayloadJson();
+        var payload = JsonSerializer.Deserialize<DiscoveryReplyPayload>(json);
+        Assert.NotNull(payload);
+        if (!string.IsNullOrWhiteSpace(payload!.LanIp))
+        {
+            Assert.Matches("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$", payload.LanMac);
+        }
+    }
+
     private static async Task<byte[]> ReceiveWithTimeoutAsync(UdpClient udp, int timeoutMs)
     {
         using var cts = new CancellationTokenSource(timeoutMs);

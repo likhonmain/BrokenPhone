@@ -38,7 +38,10 @@ public enum PacketFlags : ushort
     Yielded = 0x0004,
     Remote = 0x0008,
     PcWantCapture = 0x0010,
-    RoleActive = 0x0020
+    RoleActive = 0x0020,
+    HasDataLane = 0x0040,
+    HasFileLane = 0x0080,
+    LanesReported = 0x0100
 }
 
 public enum TransportKind
@@ -152,6 +155,7 @@ public sealed class HelloAckPayload
     [JsonPropertyName("pcName")] public string PcName { get; set; } = Environment.MachineName;
     [JsonPropertyName("pcId")] public string PcId { get; set; } = "";
     [JsonPropertyName("lanIp")] public string LanIp { get; set; } = "";
+    [JsonPropertyName("lanMac")] public string LanMac { get; set; } = "";
     [JsonPropertyName("tailscaleIp")] public string TailscaleIp { get; set; } = "";
     [JsonPropertyName("udpPort")] public int UdpPort { get; set; } = ProtocolConstants.DefaultUdpPort;
     [JsonPropertyName("tcpPort")] public int TcpPort { get; set; } = ProtocolConstants.DefaultTcpPort;
@@ -183,6 +187,7 @@ public sealed class DiscoveryReplyPayload
     [JsonPropertyName("pcId")] public string PcId { get; set; } = "";
     [JsonPropertyName("pcName")] public string PcName { get; set; } = Environment.MachineName;
     [JsonPropertyName("lanIp")] public string LanIp { get; set; } = "";
+    [JsonPropertyName("lanMac")] public string LanMac { get; set; } = "";
     [JsonPropertyName("tailscaleIp")] public string TailscaleIp { get; set; } = "";
     [JsonPropertyName("udpPort")] public int UdpPort { get; set; } = ProtocolConstants.DefaultUdpPort;
     [JsonPropertyName("tcpPort")] public int TcpPort { get; set; } = ProtocolConstants.DefaultTcpPort;

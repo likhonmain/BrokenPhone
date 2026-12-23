@@ -11,9 +11,12 @@ public sealed class StreamPeerSession : IDisposable
     public string SessionKey { get; }
     public TransportKind Transport { get; }
     public string EndpointLabel { get; }
+    public bool IsBroken => _broken;
     private readonly Stream _stream;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly Action? _onDispose;
+    private volatile bool _broken;
+    private const int SendTimeoutMs = 12_000;
 
     public StreamPeerSession(string sessionKey, TransportKind transport, string endpointLabel, Stream stream, Action? onDispose = null)
     {
@@ -26,29 +29,41 @@ public sealed class StreamPeerSession : IDisposable
 
     public async Task<bool> SendAsync(BmicPacket packet, CancellationToken ct = default)
     {
+        if (_broken) return false;
         byte[] bytes = packet.Serialize();
-        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        bool locked = false;
         try
         {
-            await _stream.WriteAsync(bytes, ct).ConfigureAwait(false);
-            await _stream.FlushAsync(ct).ConfigureAwait(false);
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            locked = true;
+            if (_broken) return false;
+            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sendCts.CancelAfter(SendTimeoutMs);
+            await _stream.WriteAsync(bytes, sendCts.Token).ConfigureAwait(false);
+            await _stream.FlushAsync(sendCts.Token).ConfigureAwait(false);
             return true;
         }
         catch
         {
+            _broken = true;
+            try { _stream.Dispose(); } catch { }
             return false;
         }
         finally
         {
-            _writeLock.Release();
+            if (locked)
+            {
+                try { _writeLock.Release(); } catch { }
+            }
         }
     }
 
     public void Dispose()
     {
+        _broken = true;
         try { _stream.Dispose(); } catch { }
         try { _onDispose?.Invoke(); } catch { }
-        _writeLock.Dispose();
+        try { _writeLock.Dispose(); } catch { }
     }
 }
 
@@ -96,6 +111,16 @@ public sealed class TcpAudioServer : IDisposable
                 client.NoDelay = true;
                 client.ReceiveBufferSize = 512 * 1024;
                 client.SendBufferSize = 512 * 1024;
+                try
+                {
+                    // 15s idle + 3s*4 retries = 27s (> 22s UDP peer expiry) so brief Android Wi-Fi
+                    // DTIM naps never prematurely tear down DATA (48821) or FILE (48823) lanes.
+                    client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                    client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 15);
+                    client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 3);
+                    client.Client.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 4);
+                }
+                catch { }
 
                 var ep = client.Client.RemoteEndPoint as IPEndPoint;
                 bool isLoopback = ep != null && IPAddress.IsLoopback(ep.Address);

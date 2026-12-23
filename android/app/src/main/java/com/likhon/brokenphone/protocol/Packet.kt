@@ -59,6 +59,9 @@ object ProtocolConstants {
     const val FLAG_REMOTE = 0x0008
     const val FLAG_PC_WANT_CAPTURE = 0x0010
     const val FLAG_ROLE_ACTIVE = 0x0020
+    const val FLAG_HAS_DATA_LANE = 0x0040
+    const val FLAG_HAS_FILE_LANE = 0x0080
+    const val FLAG_LANES_REPORTED = 0x0100
 
     // File Transfer Action Constants
     const val ACTION_FLOATING_CARD = "FLOATING_CARD"

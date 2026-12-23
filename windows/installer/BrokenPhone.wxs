@@ -20,15 +20,130 @@
     <Property Id="ARPPRODUCTICON" Value="BrokenPhoneIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/likhonmain/BrokenPhone" />
     <Property Id="ARPHELPLINK" Value="https://github.com/likhonmain/BrokenPhone/issues" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch BrokenPhone" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
 
-    <!-- Gracefully close any running tray instance during install/upgrade/uninstall -->
+    <!-- Fallback elevated close safety net (in case BrokenPhone.exe was launched as Administrator) -->
     <util:CloseApplication Id="CloseBrokenPhone"
                            Target="BrokenPhone.exe"
                            CloseMessage="yes"
                            TerminateProcess="1"
                            RebootPrompt="no" />
 
-    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <!-- 1. Stop any running tray BrokenPhone.exe BEFORE InstallValidate so MSI never triggers FilesInUse or reboot locks -->
+    <CustomAction Id="SetCmd_StopBrokenPhoneBeforeValidate"
+                  Property="WixQuietExec64CmdLine"
+                  Value="&quot;[System64Folder]cmd.exe&quot; /c taskkill /IM BrokenPhone.exe /F &gt;nul 2&gt;&amp;1 &amp; ping -n 2 127.0.0.1 &gt;nul" />
+    <CustomAction Id="StopBrokenPhoneBeforeValidate"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="immediate"
+                  Return="ignore"
+                  Impersonate="yes" />
+
+    <!-- 2. Silently remove any legacy per-user AppData Inno Setup install + stale per-user Start Menu shortcuts -->
+    <CustomAction Id="SetCmd_CleanupLegacyInnoPerUser"
+                  Property="WixQuietExec64CmdLine"
+                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$d = Join-Path $env:LOCALAPPDATA 'Programs\BrokenPhone'; $t = '[INSTALLFOLDER]'.TrimEnd('\'); if ($d -ne $t) { $u = Join-Path $d 'unins000.exe'; if (Test-Path $u) { Start-Process $u -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -WindowStyle Hidden; for ($i=0; $i -lt 60; $i++) { if (-not (Test-Path $u) -and -not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}_is1')) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 400 }; if (Test-Path $d) { Remove-Item $d -Recurse -Force -EA SilentlyContinue }; Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}_is1' -Recurse -Force -EA SilentlyContinue; Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BrokenPhone' -Recurse -Force -EA SilentlyContinue; Remove-Item (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\BrokenPhone') -Recurse -Force -EA SilentlyContinue; Remove-Item (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\BrokenPhone.lnk') -Force -EA SilentlyContinue }&quot;" />
+    <CustomAction Id="CleanupLegacyInnoPerUser"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="immediate"
+                  Return="ignore"
+                  Impersonate="yes" />
+
+    <!-- 3. If switching from unified per-machine EXE (Program Files) to MSI, uninstall Inno cleanly before InstallFiles -->
+    <SetProperty Id="CleanupLegacyInnoPerMachine"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;$u = '[INSTALLFOLDER]unins000.exe'; $k1 = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}_is1'; $k2 = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{9F3E7A12-4C8B-4E21-9A63-5D2B1F80C4E1}_is1'; if (-not (Test-Path $u)) { foreach ($k in @($k1,$k2)) { $p = Get-ItemProperty $k -EA SilentlyContinue; if ($p.UninstallString) { $cand = ($p.UninstallString -replace '\x22','').Trim(); if (Test-Path $cand) { $u = $cand; break } } } }; if (Test-Path $u) { Start-Process $u -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -WindowStyle Hidden; for ($i=0; $i -lt 60; $i++) { if (-not (Test-Path $u) -and -not (Test-Path $k1) -and -not (Test-Path $k2)) { break }; Start-Sleep -Milliseconds 250 }; Start-Sleep -Milliseconds 400 }; Remove-Item $k1 -Recurse -Force -EA SilentlyContinue; Remove-Item $k2 -Recurse -Force -EA SilentlyContinue&quot;"
+                 Before="CleanupLegacyInnoPerMachine"
+                 Sequence="execute" />
+    <CustomAction Id="CleanupLegacyInnoPerMachine"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+
+    <!-- 4. Reset all old/stale BrokenPhone Firewall rules and register clean inbound TCP & UDP allow rules -->
+    <SetProperty Id="AddBrokenPhoneFirewallRules"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c netsh advfirewall firewall delete rule name=&quot;BrokenPhone&quot; &gt;nul 2&gt;&amp;1 &amp; netsh advfirewall firewall add rule name=&quot;BrokenPhone&quot; dir=in action=allow program=&quot;[INSTALLFOLDER]BrokenPhone.exe&quot; enable=yes profile=private,public protocol=TCP &amp; netsh advfirewall firewall add rule name=&quot;BrokenPhone&quot; dir=in action=allow program=&quot;[INSTALLFOLDER]BrokenPhone.exe&quot; enable=yes profile=private,public protocol=UDP"
+                 Before="AddBrokenPhoneFirewallRules"
+                 Sequence="execute" />
+    <CustomAction Id="AddBrokenPhoneFirewallRules"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+
+    <SetProperty Id="RemoveBrokenPhoneFirewallRules"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c netsh advfirewall firewall delete rule name=&quot;BrokenPhone&quot; program=&quot;[INSTALLFOLDER]BrokenPhone.exe&quot;"
+                 Before="RemoveBrokenPhoneFirewallRules"
+                 Sequence="execute" />
+    <CustomAction Id="RemoveBrokenPhoneFirewallRules"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+
+    <!-- 5. On full uninstall (not upgrade), remove Sparse MSIX shell extension and SendTo shortcut -->
+    <CustomAction Id="SetCmd_CleanupUserShellOnUninstall"
+                  Property="WixQuietExec64CmdLine"
+                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;Get-AppxPackage -Name 'Likhon.BrokenPhone.ShellExt' -EA SilentlyContinue | Remove-AppxPackage -EA SilentlyContinue; Remove-Item (Join-Path $env:APPDATA 'Microsoft\Windows\SendTo\BrokenPhone.lnk') -Force -EA SilentlyContinue&quot;" />
+    <CustomAction Id="CleanupUserShellOnUninstall"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="immediate"
+                  Return="ignore"
+                  Impersonate="yes" />
+
+    <!-- 6. After InstallFinalize, repair Taskbar pins, deduplicate shortcuts, refresh Run/Shell & Sparse MSIX as user -->
+    <CustomAction Id="SetCmd_RepairUserIntegration"
+                  Property="WixQuietExec64CmdLine"
+                  Value="&quot;[INSTALLFOLDER]BrokenPhone.exe&quot; --repair-integration" />
+    <CustomAction Id="RepairUserIntegration"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixQuietExec64"
+                  Execute="immediate"
+                  Return="ignore"
+                  Impersonate="yes" />
+
+    <!-- 7. Unelevated launch on ExitDialog Finish checkbox -->
+    <CustomAction Id="LaunchBrokenPhone"
+                  BinaryRef="Wix4UtilCA_X64"
+                  DllEntry="WixShellExec"
+                  Return="ignore"
+                  Impersonate="yes" />
+
+    <InstallExecuteSequence>
+      <Custom Action="SetCmd_StopBrokenPhoneBeforeValidate" Before="StopBrokenPhoneBeforeValidate" />
+      <Custom Action="StopBrokenPhoneBeforeValidate" Before="SetCmd_CleanupLegacyInnoPerUser" />
+      <Custom Action="SetCmd_CleanupLegacyInnoPerUser" Before="CleanupLegacyInnoPerUser" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="CleanupLegacyInnoPerUser" Before="InstallValidate" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="CleanupLegacyInnoPerMachine" Before="InstallFiles" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="AddBrokenPhoneFirewallRules" After="InstallFiles" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="RemoveBrokenPhoneFirewallRules" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="SetCmd_CleanupUserShellOnUninstall" After="InstallFinalize" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="CleanupUserShellOnUninstall" After="SetCmd_CleanupUserShellOnUninstall" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="SetCmd_RepairUserIntegration" After="CleanupUserShellOnUninstall" Condition="NOT REMOVE=&quot;ALL&quot;" />
+      <Custom Action="RepairUserIntegration" After="SetCmd_RepairUserIntegration" Condition="NOT REMOVE=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+
+    <UI>
+      <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Property="WixShellExecTarget"
+               Value="[INSTALLFOLDER]BrokenPhone.exe"
+               Order="1" />
+      <Publish Dialog="ExitDialog"
+               Control="Finish"
+               Event="DoAction"
+               Value="LaunchBrokenPhone"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT REMOVE=&quot;ALL&quot;"
+               Order="2" />
+    </UI>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">

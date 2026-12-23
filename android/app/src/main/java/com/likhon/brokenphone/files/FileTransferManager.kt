@@ -90,7 +90,8 @@ class FileTransferManager(
         val expectedSha256: String,
         val stagedFile: File,
         val raf: RandomAccessFile,
-        var bytesWritten: Long = 0L
+        var bytesWritten: Long = 0L,
+        var lastActivityMs: Long = System.currentTimeMillis()
     )
 
     companion object {
@@ -241,6 +242,7 @@ class FileTransferManager(
                                 payload = encoded
                             )
                             if (!transport.sendFilePacket(pkt)) {
+                                sendAbortBestEffort(transferId, batchId, "Transfer interrupted")
                                 tempSend.delete()
                                 removeActive(transferId)
                                 onComplete(false, "Interrupted sending ${meta.name}")
@@ -257,12 +259,17 @@ class FileTransferManager(
                         .put("batchId", batchId)
                         .put("sha256", shaHex)
                         .put("ok", true)
-                    transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))
+                    if (!transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))) {
+                        removeActive(transferId)
+                        onComplete(false, "Connection dropped while finalizing ${meta.name}")
+                        return@execute
+                    }
                     updateActive(ActiveTransferInfo(transferId, "Phone → PC", meta.name, actualSize, actualSize, "Delivered"))
                     lastSentName = meta.name
                     sentCount++
                 } catch (t: Throwable) {
                     Log.w("BrokenPhone", "Send URI failed: ${t.message}")
+                    sendAbortBestEffort(transferId, batchId, t.message ?: "Send failed")
                     removeActive(transferId)
                     onComplete(false, "Error sending ${meta.name}: ${t.message}")
                     return@execute
@@ -293,6 +300,7 @@ class FileTransferManager(
                 val transferId = j.optString("transferId", "")
                 val rawName = j.optString("fileName", "file")
                 if (transferId.isBlank()) return
+                pruneStaleIncomingSessions()
 
                 try {
                     val safeName = sanitizeFileName(rawName)
@@ -326,6 +334,7 @@ class FileTransferManager(
                         }
                         sess.raf.write(decoded.data)
                         sess.bytesWritten += decoded.data.size
+                        sess.lastActivityMs = System.currentTimeMillis()
                     }
                     updateActive(ActiveTransferInfo(sess.transferId, "PC → Phone", sess.fileName, sess.fileSize, sess.bytesWritten, "Receiving"))
                 } catch (t: Throwable) {
@@ -591,6 +600,7 @@ class FileTransferManager(
     }
 
     fun cleanupExpiredInbox() {
+        pruneStaleIncomingSessions()
         val maxAgeMs = prefs.inboxAutoCleanHours * 3600_000L
         val now = System.currentTimeMillis()
         val kept = mutableListOf<PendingIncomingFile>()
@@ -788,6 +798,28 @@ class FileTransferManager(
     private fun removeActive(transferId: String) {
         activeMap.remove(transferId)
         _activeTransfers.value = activeMap.values.toList()
+    }
+
+    private fun pruneStaleIncomingSessions() {
+        val cutoff = System.currentTimeMillis() - 5 * 60_000L
+        for ((tid, sess) in inFlight.entries.toList()) {
+            if (sess.lastActivityMs < cutoff && inFlight.remove(tid, sess)) {
+                runCatching { synchronized(sess) { sess.raf.close() } }
+                runCatching { sess.stagedFile.parentFile?.deleteRecursively() }
+                removeActive(tid)
+            }
+        }
+    }
+
+    private fun sendAbortBestEffort(transferId: String, batchId: String, reason: String) {
+        try {
+            val comp = JSONObject()
+                .put("transferId", transferId)
+                .put("batchId", batchId)
+                .put("ok", false)
+                .put("error", reason)
+            transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))
+        } catch (_: Throwable) {}
     }
 
     private fun sendAck(transferId: String, status: String, detail: String) {

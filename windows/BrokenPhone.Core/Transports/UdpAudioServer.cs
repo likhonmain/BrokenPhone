@@ -20,6 +20,7 @@ public sealed class UdpAudioServer : IDisposable
 
     public event Action<BmicPacket, IPEndPoint, TransportKind>? PacketReceived;
     public Func<DiscoveryReplyPayload>? BuildDiscoveryReply { get; set; }
+    public Func<IPEndPoint, DiscoveryReplyPayload>? BuildDiscoveryReplyForEndpoint { get; set; }
 
     public void Start(int audioPort = ProtocolConstants.DefaultUdpPort, int discoveryPort = ProtocolConstants.DefaultDiscoveryPort)
     {
@@ -99,9 +100,11 @@ public sealed class UdpAudioServer : IDisposable
             {
                 var res = await udp.ReceiveAsync(ct).ConfigureAwait(false);
                 string msg = Encoding.UTF8.GetString(res.Buffer).Trim();
-                if (msg == ProtocolConstants.DiscoveryMagic && BuildDiscoveryReply != null)
+                if (msg == ProtocolConstants.DiscoveryMagic && (BuildDiscoveryReplyForEndpoint != null || BuildDiscoveryReply != null))
                 {
-                    var replyObj = BuildDiscoveryReply();
+                    var replyObj = BuildDiscoveryReplyForEndpoint != null
+                        ? BuildDiscoveryReplyForEndpoint(res.RemoteEndPoint)
+                        : BuildDiscoveryReply!();
                     byte[] replyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(replyObj));
                     await udp.SendAsync(replyBytes, replyBytes.Length, res.RemoteEndPoint).ConfigureAwait(false);
                 }

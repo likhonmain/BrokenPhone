@@ -7,6 +7,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
@@ -385,44 +386,52 @@ fun BrokenPhoneTheme(
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
-    val palette = BrokenPhoneThemes.resolvePalette(themeId, accentHex, systemDark)
-    val fontFamily = BrokenPhoneThemes.resolveFont(fontId)
+    val palette = remember(themeId, accentHex, systemDark) {
+        BrokenPhoneThemes.resolvePalette(themeId, accentHex, systemDark)
+    }
+    val fontFamily = remember(fontId) {
+        BrokenPhoneThemes.resolveFont(fontId)
+    }
 
-    val baseTypo = Typography()
-    val customTypo = Typography(
-        displayLarge = baseTypo.displayLarge.copy(fontFamily = fontFamily),
-        headlineLarge = baseTypo.headlineLarge.copy(fontFamily = fontFamily),
-        headlineMedium = baseTypo.headlineMedium.copy(fontFamily = fontFamily),
-        headlineSmall = baseTypo.headlineSmall.copy(fontFamily = fontFamily),
-        titleLarge = baseTypo.titleLarge.copy(fontFamily = fontFamily),
-        titleMedium = baseTypo.titleMedium.copy(fontFamily = fontFamily),
-        titleSmall = baseTypo.titleSmall.copy(fontFamily = fontFamily),
-        bodyLarge = baseTypo.bodyLarge.copy(fontFamily = fontFamily),
-        bodyMedium = baseTypo.bodyMedium.copy(fontFamily = fontFamily),
-        bodySmall = baseTypo.bodySmall.copy(fontFamily = fontFamily),
-        labelLarge = baseTypo.labelLarge.copy(fontFamily = fontFamily),
-        labelMedium = baseTypo.labelMedium.copy(fontFamily = fontFamily),
-        labelSmall = baseTypo.labelSmall.copy(fontFamily = fontFamily)
-    )
+    val customTypo = remember(fontFamily) {
+        val baseTypo = Typography()
+        Typography(
+            displayLarge = baseTypo.displayLarge.copy(fontFamily = fontFamily),
+            headlineLarge = baseTypo.headlineLarge.copy(fontFamily = fontFamily),
+            headlineMedium = baseTypo.headlineMedium.copy(fontFamily = fontFamily),
+            headlineSmall = baseTypo.headlineSmall.copy(fontFamily = fontFamily),
+            titleLarge = baseTypo.titleLarge.copy(fontFamily = fontFamily),
+            titleMedium = baseTypo.titleMedium.copy(fontFamily = fontFamily),
+            titleSmall = baseTypo.titleSmall.copy(fontFamily = fontFamily),
+            bodyLarge = baseTypo.bodyLarge.copy(fontFamily = fontFamily),
+            bodyMedium = baseTypo.bodyMedium.copy(fontFamily = fontFamily),
+            bodySmall = baseTypo.bodySmall.copy(fontFamily = fontFamily),
+            labelLarge = baseTypo.labelLarge.copy(fontFamily = fontFamily),
+            labelMedium = baseTypo.labelMedium.copy(fontFamily = fontFamily),
+            labelSmall = baseTypo.labelSmall.copy(fontFamily = fontFamily)
+        )
+    }
 
-    val colors = if (palette.isLight) {
-        lightColorScheme(
-            primary = palette.accentFill,
-            onPrimary = palette.accentFg,
-            background = palette.bg,
-            surface = palette.surface,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary
-        )
-    } else {
-        darkColorScheme(
-            primary = palette.accentFill,
-            onPrimary = palette.accentFg,
-            background = palette.bg,
-            surface = palette.surface,
-            onBackground = palette.textPrimary,
-            onSurface = palette.textPrimary
-        )
+    val colors = remember(palette) {
+        if (palette.isLight) {
+            lightColorScheme(
+                primary = palette.accentFill,
+                onPrimary = palette.accentFg,
+                background = palette.bg,
+                surface = palette.surface,
+                onBackground = palette.textPrimary,
+                onSurface = palette.textPrimary
+            )
+        } else {
+            darkColorScheme(
+                primary = palette.accentFill,
+                onPrimary = palette.accentFg,
+                background = palette.bg,
+                surface = palette.surface,
+                onBackground = palette.textPrimary,
+                onSurface = palette.textPrimary
+            )
+        }
     }
 
     CompositionLocalProvider(LocalBpPalette provides palette) {

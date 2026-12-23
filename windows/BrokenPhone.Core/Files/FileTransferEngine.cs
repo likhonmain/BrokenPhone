@@ -122,7 +122,11 @@ public sealed class FileTransferEngine : IDisposable
 
         string? peerId = _orchestrator.GetTargetDeviceId(targetDeviceId);
         if (peerId == null)
-            return (false, "No phone connected. Connect your OnePlus first.");
+            return (false, "No phone connected. Connect your phone first.");
+
+        bool laneReady = await _orchestrator.EnsureFileLaneReadyAsync(peerId, TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+        if (!laneReady)
+            return (false, "Phone file channel unavailable. Keep BrokenPhone connected and try again.");
 
         bool isBt = _orchestrator.GetPeerTransport(peerId) == TransportKind.Bluetooth;
         int chunkSize = isBt ? 16 * 1024 : 64 * 1024;
@@ -191,6 +195,13 @@ public sealed class FileTransferEngine : IDisposable
                         };
                         if (!await _orchestrator.SendFilePacketAsync(peerId, chunkPkt, ct).ConfigureAwait(false))
                         {
+                            _ = _orchestrator.SendFilePacketAsync(peerId, BmicPacket.CreateJson(PacketType.FileComplete, new FileCompletePayload
+                            {
+                                TransferId = transferId,
+                                BatchId = batchId,
+                                Ok = false,
+                                Error = "Transfer interrupted"
+                            }, NextSeq()), CancellationToken.None);
                             progress.Status = "Error";
                             progress.Detail = "Transfer interrupted";
                             TransferProgressUpdated?.Invoke(progress);
@@ -210,7 +221,13 @@ public sealed class FileTransferEngine : IDisposable
                     Sha256 = sha,
                     Ok = true
                 };
-                await _orchestrator.SendFilePacketAsync(peerId, BmicPacket.CreateJson(PacketType.FileComplete, done, NextSeq()), ct).ConfigureAwait(false);
+                if (!await _orchestrator.SendFilePacketAsync(peerId, BmicPacket.CreateJson(PacketType.FileComplete, done, NextSeq()), ct).ConfigureAwait(false))
+                {
+                    progress.Status = "Error";
+                    progress.Detail = "Finalization failed";
+                    TransferProgressUpdated?.Invoke(progress);
+                    return (false, $"Connection dropped while finalizing {fi.Name}.");
+                }
 
                 progress.TransferredBytes = fi.Length;
                 progress.Status = "Delivered";
@@ -220,6 +237,13 @@ public sealed class FileTransferEngine : IDisposable
             }
             catch (Exception ex)
             {
+                _ = _orchestrator.SendFilePacketAsync(peerId, BmicPacket.CreateJson(PacketType.FileComplete, new FileCompletePayload
+                {
+                    TransferId = transferId,
+                    BatchId = batchId,
+                    Ok = false,
+                    Error = ex.Message
+                }, NextSeq()), CancellationToken.None);
                 progress.Status = "Error";
                 progress.Detail = ex.Message;
                 TransferProgressUpdated?.Invoke(progress);
@@ -307,6 +331,7 @@ public sealed class FileTransferEngine : IDisposable
 
     public int CleanupExpiredStaging()
     {
+        PruneStaleIncomingSessions();
         int cleaned = 0;
         try
         {
@@ -330,6 +355,24 @@ public sealed class FileTransferEngine : IDisposable
         }
         catch { }
         return cleaned;
+    }
+
+    private void PruneStaleIncomingSessions()
+    {
+        DateTime cutoff = DateTime.UtcNow.AddMinutes(-5);
+        foreach (var kv in _incoming.ToArray())
+        {
+            if (kv.Value.LastActivityUtc < cutoff && _incoming.TryRemove(kv.Key, out var stale))
+            {
+                try
+                {
+                    lock (stale) { stale.Stream.Dispose(); }
+                }
+                catch { }
+                TryDeleteQuiet(stale.StagedPath);
+                _activeTransfers.TryRemove(kv.Key, out _);
+            }
+        }
     }
 
     private void OnFilePacket(string deviceId, BmicPacket pkt)
