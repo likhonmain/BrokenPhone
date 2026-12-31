@@ -17,7 +17,7 @@ public sealed class SyncedClipEntry
 {
     public string ClipId { get; init; } = "";
     public ClipItemKind Kind { get; init; }
-    public string Direction { get; init; } = ""; // "PC → Phone" | "Phone → PC"
+    public string Direction { get; init; } = ""; // e.g. "PC → Mesh", "OnePlus 15 → PC"
     public string Preview { get; init; } = "";
     public string? FullText { get; init; }
     public byte[]? ImageBytes { get; init; }
@@ -27,15 +27,20 @@ public sealed class SyncedClipEntry
 }
 
 /// <summary>
-/// Platform-agnostic two-way clipboard sync engine:
-/// - SHA-256 loop/echo suppression (prevents ping-pong loops)
-/// - Chunked binary transfer for clipboard images (48 KB over TCP, 16 KB over BT RFCOMM)
-/// - Rolling recent clipboard history (last 20 items) for the Clipboard tab UI
+/// Loop-proof multi-device clipboard sync engine (PC Hub + Mesh Relay):
+/// 5-layer anti-loop guarantee:
+/// 1) Immutable causal envelope (clipId, originDeviceId, hopCount <= MaxRelayHops, seenBy[])
+/// 2) Origin reflection kill (originDeviceId == self -> immediate drop)
+/// 3) Cycle kill (self in seenBy[] -> immediate drop)
+/// 4) 10-minute / 512-entry seen clipId LRU ledger (immune to high-latency BT/Tailscale loops)
+/// 5) Canonical SHA-256 content ledger (CRLF-normalized text & image hash, 15s remote / 2s local debounce)
+/// Plus strict directional permissions: SendClipboard gates outbound, RecvClipboard gates local apply!
 /// </summary>
 public sealed class ClipboardSyncEngine
 {
     private sealed class IncomingImageAssembly
     {
+        public string SenderDeviceId { get; init; } = "";
         public ClipImageMetaPayload Meta { get; init; } = new();
         public byte[]?[] Chunks { get; init; } = Array.Empty<byte[]?>();
         public int ReceivedCount;
@@ -46,14 +51,15 @@ public sealed class ClipboardSyncEngine
     private readonly ConcurrentDictionary<string, IncomingImageAssembly> _inFlightImages = new();
     private readonly object _guardLock = new();
     private readonly LinkedList<SyncedClipEntry> _history = new();
-    private readonly Queue<string> _recentIncomingClipIds = new();
-    private readonly HashSet<string> _recentIncomingClipIdSet = new(StringComparer.Ordinal);
-    private const int MaxDedupClipIds = 64;
+    private readonly Queue<string> _seenClipIdOrder = new();
+    private readonly Dictionary<string, DateTime> _seenClipIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _recentRemoteHashes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _recentSentHashes = new(StringComparer.OrdinalIgnoreCase);
 
-    private string _lastRemoteHash = "";
-    private DateTime _lastRemoteHashUtc = DateTime.MinValue;
-    private string _lastSentHash = "";
-    private DateTime _lastSentHashUtc = DateTime.MinValue;
+    private const int MaxDedupClipIds = 512;
+    private static readonly TimeSpan ClipIdTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan RemoteHashSuppressWindow = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan LocalHashSuppressWindow = TimeSpan.FromSeconds(2.0);
     private int _seq;
 
     public event Action<string>? RemoteTextReceived;
@@ -86,61 +92,65 @@ public sealed class ClipboardSyncEngine
     public bool IsSuppressedEcho(string sha256)
     {
         if (string.IsNullOrWhiteSpace(sha256)) return false;
+        DateTime now = DateTime.UtcNow;
         lock (_guardLock)
         {
-            if (string.Equals(_lastRemoteHash, sha256, StringComparison.OrdinalIgnoreCase) &&
-                (DateTime.UtcNow - _lastRemoteHashUtc).TotalSeconds < 3.0)
-            {
+            PruneHashCachesLocked(now);
+            if (_recentRemoteHashes.TryGetValue(sha256, out var remoteTs) && (now - remoteTs) < RemoteHashSuppressWindow)
                 return true;
-            }
-            if (string.Equals(_lastSentHash, sha256, StringComparison.OrdinalIgnoreCase) &&
-                (DateTime.UtcNow - _lastSentHashUtc).TotalSeconds < 1.2)
-            {
+            if (_recentSentHashes.TryGetValue(sha256, out var sentTs) && (now - sentTs) < LocalHashSuppressWindow)
                 return true;
-            }
             return false;
         }
     }
 
     public async Task<bool> SendLocalTextAsync(string text, bool isSensitive = false)
     {
-        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.ClipboardEnabled) return false;
+        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.SendClipboard) return false;
         if (string.IsNullOrEmpty(text)) return false;
         if (isSensitive && _orchestrator.Config.ClipIgnoreSensitive) return false;
 
-        // Guard against absurd multi-megabyte pasted text blobs
         if (text.Length > 512 * 1024)
             text = text[..(512 * 1024)];
 
-        string hash = ComputeSha256(Encoding.UTF8.GetBytes(text));
-        if (IsSuppressedEcho(hash)) return false;
+        string rawHash = ComputeSha256(Encoding.UTF8.GetBytes(text));
+        string canonicalHash = ComputeCanonicalTextSha256(text);
+        if (IsSuppressedEcho(rawHash) || IsSuppressedEcho(canonicalHash)) return false;
+
+        string selfId = _orchestrator.Config.PcId;
+        string clipId = $"{selfId[..Math.Min(6, selfId.Length)]}_{Guid.NewGuid():N}"[..16];
+        DateTime now = DateTime.UtcNow;
 
         lock (_guardLock)
         {
-            _lastSentHash = hash;
-            _lastSentHashUtc = DateTime.UtcNow;
+            RecordClipIdLocked(clipId, now);
+            _recentSentHashes[rawHash] = now;
+            _recentSentHashes[canonicalHash] = now;
         }
 
-        string clipId = Guid.NewGuid().ToString("N")[..12];
         var payload = new ClipTextPayload
         {
             ClipId = clipId,
-            Sha256 = hash,
-            OriginDeviceId = _orchestrator.Config.PcId,
+            Sha256 = rawHash,
+            CanonicalSha256 = canonicalHash,
+            OriginDeviceId = selfId,
+            OriginDeviceName = Environment.MachineName,
             Text = text,
             IsSensitive = isSensitive,
-            TimestampUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            TimestampUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            HopCount = 0,
+            SeenBy = new List<string> { selfId }
         };
 
         var pkt = BmicPacket.CreateJson(PacketType.ClipText, payload, NextSeq());
-        bool sent = await _orchestrator.SendClipboardTextToPeerAsync(null, pkt).ConfigureAwait(false);
+        bool sent = await _orchestrator.BroadcastClipboardTextAsync(pkt, excludeDeviceId: null, seenBy: null, originDeviceId: selfId).ConfigureAwait(false);
         if (sent)
         {
             var entry = new SyncedClipEntry
             {
                 ClipId = clipId,
                 Kind = LooksLikeUrl(text) ? ClipItemKind.Link : ClipItemKind.Text,
-                Direction = "PC → Phone",
+                Direction = "PC → Devices",
                 Preview = MakeTextPreview(text),
                 FullText = text,
                 MimeType = "text/plain",
@@ -154,7 +164,7 @@ public sealed class ClipboardSyncEngine
 
     public async Task<bool> SendLocalImageAsync(byte[] imageBytes, string mimeType = "image/png", bool isSensitive = false)
     {
-        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.ClipboardEnabled || !_orchestrator.Config.ClipSyncImages)
+        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.SendClipboard || !_orchestrator.Config.ClipSyncImages)
             return false;
         if (imageBytes == null || imageBytes.Length == 0) return false;
         if (isSensitive && _orchestrator.Config.ClipIgnoreSensitive) return false;
@@ -165,31 +175,76 @@ public sealed class ClipboardSyncEngine
         string hash = ComputeSha256(imageBytes);
         if (IsSuppressedEcho(hash)) return false;
 
+        string selfId = _orchestrator.Config.PcId;
+        string clipId = $"{selfId[..Math.Min(6, selfId.Length)]}_{Guid.NewGuid():N}"[..16];
+        DateTime now = DateTime.UtcNow;
+
         lock (_guardLock)
         {
-            _lastSentHash = hash;
-            _lastSentHashUtc = DateTime.UtcNow;
+            RecordClipIdLocked(clipId, now);
+            _recentSentHashes[hash] = now;
         }
 
+        string safeMime = string.IsNullOrWhiteSpace(mimeType) ? "image/png" : mimeType;
+        bool sent = await BroadcastImageBytesAsync(
+            clipId, hash, selfId, Environment.MachineName, imageBytes, safeMime, isSensitive,
+            hopCount: 0, seenBy: new List<string> { selfId }, excludeDeviceId: null).ConfigureAwait(false);
+
+        if (sent)
+        {
+            PushHistory(new SyncedClipEntry
+            {
+                ClipId = clipId,
+                Kind = ClipItemKind.Image,
+                Direction = "PC → Devices",
+                Preview = $"Image ({FormatBytes(imageBytes.Length)})",
+                ImageBytes = imageBytes,
+                MimeType = safeMime,
+                ByteSize = imageBytes.Length,
+                TimestampLocal = DateTime.Now
+            });
+        }
+        return sent;
+    }
+
+    private async Task<bool> BroadcastImageBytesAsync(
+        string clipId,
+        string hash,
+        string originDeviceId,
+        string originDeviceName,
+        byte[] imageBytes,
+        string mimeType,
+        bool isSensitive,
+        int hopCount,
+        List<string> seenBy,
+        string? excludeDeviceId)
+    {
         bool isBt = _orchestrator.GetPeerTransport() == TransportKind.Bluetooth;
         int chunkSize = isBt ? 16 * 1024 : 48 * 1024;
         int totalChunks = Math.Max(1, (imageBytes.Length + chunkSize - 1) / chunkSize);
-        string clipId = Guid.NewGuid().ToString("N")[..12];
 
         var meta = new ClipImageMetaPayload
         {
             ClipId = clipId,
             Sha256 = hash,
-            OriginDeviceId = _orchestrator.Config.PcId,
-            MimeType = string.IsNullOrWhiteSpace(mimeType) ? "image/png" : mimeType,
+            OriginDeviceId = originDeviceId,
+            OriginDeviceName = originDeviceName,
+            MimeType = mimeType,
             ByteLength = imageBytes.Length,
             TotalChunks = totalChunks,
             IsSensitive = isSensitive,
-            TimestampUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            TimestampUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            HopCount = hopCount,
+            SeenBy = seenBy
         };
 
-        if (!await _orchestrator.SendReliableToPeerAsync(null, BmicPacket.CreateJson(PacketType.ClipImageMeta, meta, NextSeq())).ConfigureAwait(false))
+        var seenSet = new HashSet<string>(seenBy, StringComparer.Ordinal);
+        if (!await _orchestrator.BroadcastClipboardReliableAsync(
+                BmicPacket.CreateJson(PacketType.ClipImageMeta, meta, NextSeq()),
+                excludeDeviceId, seenSet, originDeviceId).ConfigureAwait(false))
+        {
             return false;
+        }
 
         for (int i = 0; i < totalChunks; i++)
         {
@@ -203,27 +258,19 @@ public sealed class ClipboardSyncEngine
                 TimestampMs = (uint)(Environment.TickCount64 & 0xFFFFFFFF),
                 Payload = encoded
             };
-            if (!await _orchestrator.SendReliableToPeerAsync(null, chunkPkt).ConfigureAwait(false))
+            if (!await _orchestrator.BroadcastClipboardReliableAsync(chunkPkt, excludeDeviceId, seenSet, originDeviceId).ConfigureAwait(false))
                 return false;
         }
-
-        PushHistory(new SyncedClipEntry
-        {
-            ClipId = clipId,
-            Kind = ClipItemKind.Image,
-            Direction = "PC → Phone",
-            Preview = $"Image ({FormatBytes(imageBytes.Length)})",
-            ImageBytes = imageBytes,
-            MimeType = meta.MimeType,
-            ByteSize = imageBytes.Length,
-            TimestampLocal = DateTime.Now
-        });
         return true;
     }
 
     private void OnClipboardPacket(string deviceId, BmicPacket pkt)
     {
-        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.ClipboardEnabled) return;
+        if (!_orchestrator.MasterEnabled) return;
+        // If PC has completely disabled clipboard in both directions, ignore.
+        if (!_orchestrator.Config.RecvClipboard && !_orchestrator.Config.SendClipboard) return;
+
+        string selfId = _orchestrator.Config.PcId;
 
         switch (pkt.Type)
         {
@@ -233,43 +280,93 @@ public sealed class ClipboardSyncEngine
                 if (p == null || string.IsNullOrEmpty(p.Text)) return;
                 if (p.IsSensitive && _orchestrator.Config.ClipIgnoreSensitive) return;
 
-                string hash = string.IsNullOrWhiteSpace(p.Sha256)
+                // Layer 1 & 2: Origin Reflection & Cycle Kill
+                if (!string.IsNullOrWhiteSpace(p.OriginDeviceId) &&
+                    string.Equals(p.OriginDeviceId, selfId, StringComparison.Ordinal))
+                    return;
+                if (p.SeenBy != null && p.SeenBy.Contains(selfId, StringComparer.Ordinal))
+                    return;
+
+                string rawHash = string.IsNullOrWhiteSpace(p.Sha256)
                     ? ComputeSha256(Encoding.UTF8.GetBytes(p.Text))
                     : p.Sha256;
+                string canonicalHash = string.IsNullOrWhiteSpace(p.CanonicalSha256)
+                    ? ComputeCanonicalTextSha256(p.Text)
+                    : p.CanonicalSha256;
                 string clipId = string.IsNullOrWhiteSpace(p.ClipId) ? Guid.NewGuid().ToString("N")[..12] : p.ClipId;
 
+                DateTime now = DateTime.UtcNow;
                 lock (_guardLock)
                 {
-                    // Idempotent dedup for dual-lane (UDP fast-path + TCP reliable) delivery:
-                    // ignore second copy of the same clipId or identical content arriving within 2.5s.
-                    if (!string.IsNullOrWhiteSpace(p.ClipId) && _recentIncomingClipIdSet.Contains(p.ClipId))
+                    PruneExpiredClipIdsLocked(now);
+                    PruneHashCachesLocked(now);
+
+                    // Layer 4: 10-minute seen clipId ledger (absorbs UDP+TCP dual-lane & triangle mesh duplicates!)
+                    if (!string.IsNullOrWhiteSpace(p.ClipId) && _seenClipIds.ContainsKey(p.ClipId))
                         return;
-                    if (string.Equals(_lastRemoteHash, hash, StringComparison.OrdinalIgnoreCase) &&
-                        (DateTime.UtcNow - _lastRemoteHashUtc).TotalSeconds < 2.5)
+
+                    // Layer 5: Canonical content dedup for rapid duplicate packets without clipId
+                    if (string.IsNullOrWhiteSpace(p.ClipId) &&
+                        _recentRemoteHashes.TryGetValue(canonicalHash, out var prevTs) &&
+                        (now - prevTs).TotalSeconds < 2.5)
                     {
-                        if (!string.IsNullOrWhiteSpace(p.ClipId))
-                            RememberIncomingClipIdLocked(p.ClipId);
                         return;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(p.ClipId))
-                        RememberIncomingClipIdLocked(p.ClipId);
-                    _lastRemoteHash = hash;
-                    _lastRemoteHashUtc = DateTime.UtcNow;
+                    RecordClipIdLocked(clipId, now);
+                    _recentRemoteHashes[rawHash] = now;
+                    _recentRemoteHashes[canonicalHash] = now;
                 }
 
-                PushHistory(new SyncedClipEntry
+                string originName = !string.IsNullOrWhiteSpace(p.OriginDeviceName)
+                    ? p.OriginDeviceName
+                    : _orchestrator.GetPeerName(string.IsNullOrWhiteSpace(p.OriginDeviceId) ? deviceId : p.OriginDeviceId);
+
+                // Local Apply ONLY when PC's Receive Clipboard toggle is ON
+                if (_orchestrator.Config.RecvClipboard)
                 {
-                    ClipId = clipId,
-                    Kind = LooksLikeUrl(p.Text) ? ClipItemKind.Link : ClipItemKind.Text,
-                    Direction = "Phone → PC",
-                    Preview = MakeTextPreview(p.Text),
-                    FullText = p.Text,
-                    MimeType = "text/plain",
-                    ByteSize = Encoding.UTF8.GetByteCount(p.Text),
-                    TimestampLocal = DateTime.Now
-                });
-                RemoteTextReceived?.Invoke(p.Text);
+                    PushHistory(new SyncedClipEntry
+                    {
+                        ClipId = clipId,
+                        Kind = LooksLikeUrl(p.Text) ? ClipItemKind.Link : ClipItemKind.Text,
+                        Direction = $"{originName} → PC",
+                        Preview = MakeTextPreview(p.Text),
+                        FullText = p.Text,
+                        MimeType = "text/plain",
+                        ByteSize = Encoding.UTF8.GetByteCount(p.Text),
+                        TimestampLocal = DateTime.Now
+                    });
+                    RemoteTextReceived?.Invoke(p.Text);
+                }
+
+                // Bounded Hub Relay (hopCount < MaxRelayHops) to all other eligible connected devices!
+                if (p.HopCount < ProtocolConstants.MaxRelayHops)
+                {
+                    var nextSeen = new List<string>(p.SeenBy ?? new List<string>());
+                    if (!string.IsNullOrWhiteSpace(p.OriginDeviceId) && !nextSeen.Contains(p.OriginDeviceId, StringComparer.Ordinal))
+                        nextSeen.Add(p.OriginDeviceId);
+                    if (!string.IsNullOrWhiteSpace(deviceId) && !nextSeen.Contains(deviceId, StringComparer.Ordinal))
+                        nextSeen.Add(deviceId);
+                    if (!nextSeen.Contains(selfId, StringComparer.Ordinal))
+                        nextSeen.Add(selfId);
+
+                    var relayPayload = new ClipTextPayload
+                    {
+                        ClipId = clipId,
+                        Sha256 = rawHash,
+                        CanonicalSha256 = canonicalHash,
+                        OriginDeviceId = string.IsNullOrWhiteSpace(p.OriginDeviceId) ? deviceId : p.OriginDeviceId,
+                        OriginDeviceName = originName,
+                        Text = p.Text,
+                        IsSensitive = p.IsSensitive,
+                        TimestampUtcMs = p.TimestampUtcMs,
+                        HopCount = p.HopCount + 1,
+                        SeenBy = nextSeen
+                    };
+                    var seenSet = new HashSet<string>(nextSeen, StringComparer.Ordinal);
+                    var relayPkt = BmicPacket.CreateJson(PacketType.ClipText, relayPayload, NextSeq());
+                    _ = _orchestrator.BroadcastClipboardTextAsync(relayPkt, excludeDeviceId: deviceId, seenBy: seenSet, originDeviceId: relayPayload.OriginDeviceId);
+                }
                 break;
             }
 
@@ -281,12 +378,25 @@ public sealed class ClipboardSyncEngine
                     return;
                 if (meta.IsSensitive && _orchestrator.Config.ClipIgnoreSensitive) return;
 
+                if (!string.IsNullOrWhiteSpace(meta.OriginDeviceId) &&
+                    string.Equals(meta.OriginDeviceId, selfId, StringComparison.Ordinal))
+                    return;
+                if (meta.SeenBy != null && meta.SeenBy.Contains(selfId, StringComparer.Ordinal))
+                    return;
+
+                lock (_guardLock)
+                {
+                    PruneExpiredClipIdsLocked(DateTime.UtcNow);
+                    if (_seenClipIds.ContainsKey(meta.ClipId)) return;
+                }
+
                 int maxBytes = Math.Clamp(_orchestrator.Config.ClipMaxImageMb, 1, 50) * 1024 * 1024;
                 if (meta.ByteLength <= 0 || meta.ByteLength > maxBytes) return;
 
                 PruneStaleImageAssemblies();
                 _inFlightImages[meta.ClipId] = new IncomingImageAssembly
                 {
+                    SenderDeviceId = deviceId,
                     Meta = meta,
                     Chunks = new byte[]?[meta.TotalChunks]
                 };
@@ -327,40 +437,100 @@ public sealed class ClipboardSyncEngine
                         return;
                     }
 
+                    DateTime now = DateTime.UtcNow;
                     lock (_guardLock)
                     {
-                        _lastRemoteHash = actualHash;
-                        _lastRemoteHashUtc = DateTime.UtcNow;
+                        PruneExpiredClipIdsLocked(now);
+                        if (_seenClipIds.ContainsKey(done.Meta.ClipId)) return;
+                        RecordClipIdLocked(done.Meta.ClipId, now);
+                        _recentRemoteHashes[actualHash] = now;
                     }
 
-                    PushHistory(new SyncedClipEntry
+                    string originId = string.IsNullOrWhiteSpace(done.Meta.OriginDeviceId) ? done.SenderDeviceId : done.Meta.OriginDeviceId;
+                    string originName = !string.IsNullOrWhiteSpace(done.Meta.OriginDeviceName)
+                        ? done.Meta.OriginDeviceName
+                        : _orchestrator.GetPeerName(originId);
+
+                    if (_orchestrator.Config.RecvClipboard)
                     {
-                        ClipId = done.Meta.ClipId,
-                        Kind = ClipItemKind.Image,
-                        Direction = "Phone → PC",
-                        Preview = $"Image ({FormatBytes(fullBytes.Length)})",
-                        ImageBytes = fullBytes,
-                        MimeType = done.Meta.MimeType,
-                        ByteSize = fullBytes.Length,
-                        TimestampLocal = DateTime.Now
-                    });
-                    RemoteImageReceived?.Invoke(fullBytes, done.Meta.MimeType);
+                        PushHistory(new SyncedClipEntry
+                        {
+                            ClipId = done.Meta.ClipId,
+                            Kind = ClipItemKind.Image,
+                            Direction = $"{originName} → PC",
+                            Preview = $"Image ({FormatBytes(fullBytes.Length)})",
+                            ImageBytes = fullBytes,
+                            MimeType = done.Meta.MimeType,
+                            ByteSize = fullBytes.Length,
+                            TimestampLocal = DateTime.Now
+                        });
+                        RemoteImageReceived?.Invoke(fullBytes, done.Meta.MimeType);
+                    }
+
+                    if (done.Meta.HopCount < ProtocolConstants.MaxRelayHops)
+                    {
+                        var nextSeen = new List<string>(done.Meta.SeenBy ?? new List<string>());
+                        if (!string.IsNullOrWhiteSpace(originId) && !nextSeen.Contains(originId, StringComparer.Ordinal))
+                            nextSeen.Add(originId);
+                        if (!string.IsNullOrWhiteSpace(done.SenderDeviceId) && !nextSeen.Contains(done.SenderDeviceId, StringComparer.Ordinal))
+                            nextSeen.Add(done.SenderDeviceId);
+                        if (!nextSeen.Contains(selfId, StringComparer.Ordinal))
+                            nextSeen.Add(selfId);
+
+                        _ = BroadcastImageBytesAsync(
+                            done.Meta.ClipId,
+                            actualHash,
+                            originId,
+                            originName,
+                            fullBytes,
+                            done.Meta.MimeType,
+                            done.Meta.IsSensitive,
+                            done.Meta.HopCount + 1,
+                            nextSeen,
+                            done.SenderDeviceId);
+                    }
                 }
                 break;
             }
         }
     }
 
-    private void RememberIncomingClipIdLocked(string clipId)
+    private void RecordClipIdLocked(string clipId, DateTime now)
     {
-        if (_recentIncomingClipIdSet.Add(clipId))
+        if (string.IsNullOrWhiteSpace(clipId)) return;
+        if (!_seenClipIds.ContainsKey(clipId))
+            _seenClipIdOrder.Enqueue(clipId);
+        _seenClipIds[clipId] = now;
+        while (_seenClipIdOrder.Count > MaxDedupClipIds)
         {
-            _recentIncomingClipIds.Enqueue(clipId);
-            while (_recentIncomingClipIds.Count > MaxDedupClipIds)
-            {
-                var oldest = _recentIncomingClipIds.Dequeue();
-                _recentIncomingClipIdSet.Remove(oldest);
-            }
+            string oldest = _seenClipIdOrder.Dequeue();
+            _seenClipIds.Remove(oldest);
+        }
+    }
+
+    private void PruneExpiredClipIdsLocked(DateTime now)
+    {
+        while (_seenClipIdOrder.Count > 0)
+        {
+            string head = _seenClipIdOrder.Peek();
+            if (_seenClipIds.TryGetValue(head, out var ts) && (now - ts) <= ClipIdTtl)
+                break;
+            _seenClipIdOrder.Dequeue();
+            _seenClipIds.Remove(head);
+        }
+    }
+
+    private void PruneHashCachesLocked(DateTime now)
+    {
+        if (_recentRemoteHashes.Count > 32)
+        {
+            foreach (var k in _recentRemoteHashes.Where(kv => (now - kv.Value) > RemoteHashSuppressWindow).Select(kv => kv.Key).ToList())
+                _recentRemoteHashes.Remove(k);
+        }
+        if (_recentSentHashes.Count > 32)
+        {
+            foreach (var k in _recentSentHashes.Where(kv => (now - kv.Value) > LocalHashSuppressWindow).Select(kv => kv.Key).ToList())
+                _recentSentHashes.Remove(k);
         }
     }
 
@@ -387,6 +557,12 @@ public sealed class ClipboardSyncEngine
 
     public static string ComputeSha256(byte[] data)
         => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    public static string ComputeCanonicalTextSha256(string text)
+    {
+        string normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        return ComputeSha256(Encoding.UTF8.GetBytes(normalized));
+    }
 
     private static bool LooksLikeUrl(string s)
     {

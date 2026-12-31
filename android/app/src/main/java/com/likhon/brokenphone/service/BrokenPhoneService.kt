@@ -33,13 +33,19 @@ import com.likhon.brokenphone.data.PrefsManager
 import com.likhon.brokenphone.files.ActiveTransferInfo
 import com.likhon.brokenphone.files.FileTransferManager
 import com.likhon.brokenphone.files.PendingIncomingFile
+import com.likhon.brokenphone.hotspot.HotspotClientController
+import com.likhon.brokenphone.hotspot.HotspotHostController
+import com.likhon.brokenphone.hotspot.HotspotStatusInfo
 import com.likhon.brokenphone.protocol.BmicPacket
 import com.likhon.brokenphone.protocol.ProtocolConstants
 import com.likhon.brokenphone.root.RootHelper
+import com.likhon.brokenphone.transport.MeshPeerInfo
+import com.likhon.brokenphone.transport.PeerMeshManager
 import com.likhon.brokenphone.transport.TransportKind
 import com.likhon.brokenphone.transport.TransportManager
 import com.likhon.brokenphone.ui.MainActivity
 import com.likhon.brokenphone.ui.ShareDispatchActivity
+import com.likhon.brokenphone.util.ToastHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -58,6 +64,25 @@ data class PhoneUiState(
     val micEnabled: Boolean = true,
     val clipboardEnabled: Boolean = true,
     val filesEnabled: Boolean = true,
+    // Per-device directional Send / Receive permissions (LOCAL ONLY)
+    val sendMic: Boolean = true,
+    val sendClipboard: Boolean = true,
+    val recvClipboard: Boolean = true,
+    val sendFiles: Boolean = true,
+    val recvFiles: Boolean = true,
+    val shareHotspot: Boolean = false,
+    val recvHotspot: Boolean = false,
+    // Instant Hotspot live state
+    val localHotspotActive: Boolean = false,
+    val localHotspotSsid: String = "",
+    val remoteHotspotActive: Boolean = false,
+    val remoteHotspotSsid: String = "",
+    val remoteHotspotHostName: String = "",
+    val remoteHotspotBatteryPct: Int = -1,
+    val remoteHotspotNetType: String = "",
+    val hotspotBusy: Boolean = false,
+    val hotspotDetail: String = "",
+    val meshPeerCount: Int = 0,
     val themeId: String = "system",
     val fontId: String = "clean_sans",
     val accentHex: String = "",
@@ -100,6 +125,7 @@ class BrokenPhoneService : Service() {
         const val ACTION_BLE_WAKE = "com.likhon.brokenphone.BLE_WAKE"
         const val ACTION_REFRESH_SETTINGS = "com.likhon.brokenphone.REFRESH_SETTINGS"
         const val ACTION_ARM_MIC_FROM_UI = "com.likhon.brokenphone.ARM_MIC_FROM_UI"
+        const val ACTION_TOGGLE_INSTANT_HOTSPOT = "com.likhon.brokenphone.TOGGLE_INSTANT_HOTSPOT"
         const val EXTRA_FROM_USER_ACTION = "from_user_action"
 
         private const val CHANNEL_ID = "brokenphone_live_channel"
@@ -110,6 +136,9 @@ class BrokenPhoneService : Service() {
 
         private val _state = MutableStateFlow(PhoneUiState())
         val state: StateFlow<PhoneUiState> = _state
+
+        private val _meshPeers = MutableStateFlow<List<MeshPeerInfo>>(emptyList())
+        val meshPeers: StateFlow<List<MeshPeerInfo>> = _meshPeers
 
         private val _clipHistory = MutableStateFlow<List<SyncedClipItem>>(emptyList())
         val clipHistory: StateFlow<List<SyncedClipItem>> = _clipHistory
@@ -157,6 +186,12 @@ class BrokenPhoneService : Service() {
     private lateinit var yieldCoordinator: MicYieldCoordinator
     lateinit var transportManager: TransportManager
         private set
+    lateinit var peerMeshManager: PeerMeshManager
+        private set
+    lateinit var hotspotHostController: HotspotHostController
+        private set
+    lateinit var hotspotClientController: HotspotClientController
+        private set
     lateinit var clipboardSyncManager: ClipboardSyncManager
         private set
     lateinit var fileTransferManager: FileTransferManager
@@ -191,9 +226,17 @@ class BrokenPhoneService : Service() {
 
         updateState {
             copy(
-                micEnabled = prefs.micEnabled,
-                clipboardEnabled = prefs.clipboardEnabled,
-                filesEnabled = prefs.filesEnabled,
+                micEnabled = prefs.sendMic,
+                clipboardEnabled = prefs.sendClipboard || prefs.recvClipboard,
+                filesEnabled = prefs.sendFiles || prefs.recvFiles,
+                sendMic = prefs.sendMic,
+                sendClipboard = prefs.sendClipboard,
+                recvClipboard = prefs.recvClipboard,
+                sendFiles = prefs.sendFiles,
+                recvFiles = prefs.recvFiles,
+                shareHotspot = prefs.shareHotspot,
+                recvHotspot = prefs.recvHotspot,
+                remoteHotspotHostName = prefs.preferredHotspotHostName,
                 themeId = prefs.themeId,
                 fontId = prefs.fontId,
                 accentHex = prefs.accentHex,
@@ -343,8 +386,46 @@ class BrokenPhoneService : Service() {
             }
         )
 
-        clipboardSyncManager = ClipboardSyncManager(this, prefs, transportManager)
-        fileTransferManager = FileTransferManager(this, prefs, transportManager)
+        hotspotHostController = HotspotHostController(
+            context = this,
+            prefs = prefs,
+            onStatusChanged = { hs ->
+                updateState {
+                    copy(
+                        localHotspotActive = hs.active,
+                        localHotspotSsid = hs.ssid,
+                        hotspotDetail = hs.detail
+                    )
+                }
+                InstantHotspotTileService.requestTileUpdate(this)
+                if (::transportManager.isInitialized && transportManager.isConnected) {
+                    val pkt = BmicPacket.createJson(ProtocolConstants.TYPE_HOTSPOT_STATUS, hs.toJson(), transportManager.nextSequence())
+                    if (!transportManager.sendReliablePacket(pkt)) transportManager.sendPacket(pkt)
+                    transportManager.sendLocalCapabilitiesNow()
+                }
+                if (::peerMeshManager.isInitialized) {
+                    peerMeshManager.broadcastHotspotStatus(hs)
+                    peerMeshManager.broadcastCapabilities()
+                }
+            }
+        )
+        hotspotClientController = HotspotClientController(this, prefs)
+
+        transportManager.setLocalHotspotActiveProvider { hotspotHostController.lastStatus.active }
+
+        peerMeshManager = PeerMeshManager(
+            context = this,
+            prefs = prefs,
+            onPacketFromPeer = { peerId, peerName, pkt -> handleMeshPeerPacket(peerId, peerName, pkt) },
+            onHotspotCmdReceived = { _, action, autoOff ->
+                acquireWakeBurst(15_000L)
+                hotspotHostController.handleRemoteCommand(action, autoOff)
+            },
+            onLocalHotspotActiveProvider = { hotspotHostController.lastStatus.active }
+        )
+
+        clipboardSyncManager = ClipboardSyncManager(this, prefs, transportManager, peerMeshManager)
+        fileTransferManager = FileTransferManager(this, prefs, transportManager, peerMeshManager)
 
         // Bridge manager flows to companion StateFlows so UI activities observe live updates cleanly
         Thread({
@@ -352,6 +433,11 @@ class BrokenPhoneService : Service() {
                 _clipHistory.value = clipboardSyncManager.history.value
                 _pendingInbox.value = fileTransferManager.pendingInbox.value
                 _activeTransfers.value = fileTransferManager.activeTransfers.value
+                val peersNow = peerMeshManager.connectedPeers.value
+                _meshPeers.value = peersNow
+                if (peersNow.size != _state.value.meshPeerCount) {
+                    updateState { copy(meshPeerCount = peersNow.size) }
+                }
                 if (_state.value.connected) {
                     val d = transportManager.hasReliableDataLane
                     val f = transportManager.hasBulkFileLane
@@ -398,6 +484,14 @@ class BrokenPhoneService : Service() {
                 refreshNotification(force = true)
                 return START_STICKY
             }
+            ACTION_TOGGLE_INSTANT_HOTSPOT -> {
+                prefs.masterEnabled = true
+                startStandbyForeground(fromUserAction = true)
+                ensureMasterRunning()
+                val enable = !_state.value.remoteHotspotActive
+                requestRemoteHotspot(enable = enable, fromUserAction = true)
+                return START_STICKY
+            }
             ACTION_REFRESH_SETTINGS -> {
                 captureEngine.codec = prefs.codec
                 captureEngine.useHardwareNs = prefs.hardwareNoiseSuppressor
@@ -428,7 +522,8 @@ class BrokenPhoneService : Service() {
         yieldCoordinator.start()
         BleBeaconScanner.startPassiveScan(this)
         transportManager.start()
-        if (prefs.clipboardEnabled) clipboardSyncManager.start() else clipboardSyncManager.stop()
+        peerMeshManager.start()
+        if (prefs.sendClipboard || prefs.recvClipboard) clipboardSyncManager.start() else clipboardSyncManager.stop()
         fileTransferManager.cleanupExpiredInbox()
         if (!rootOptAppliedThisRun) {
             rootOptAppliedThisRun = true
@@ -476,13 +571,24 @@ class BrokenPhoneService : Service() {
         overlayPill.hide()
         BleBeaconScanner.stopPassiveScan(this)
         clipboardSyncManager.stop()
+        peerMeshManager.stop()
+        hotspotHostController.cancelAutoOff()
         transportManager.stop("USER_OFF")
         yieldCoordinator.stop()
+        _meshPeers.value = emptyList()
         _state.value = PhoneUiState(
             masterOn = false,
-            micEnabled = prefs.micEnabled,
-            clipboardEnabled = prefs.clipboardEnabled,
-            filesEnabled = prefs.filesEnabled,
+            micEnabled = prefs.sendMic,
+            clipboardEnabled = prefs.sendClipboard || prefs.recvClipboard,
+            filesEnabled = prefs.sendFiles || prefs.recvFiles,
+            sendMic = prefs.sendMic,
+            sendClipboard = prefs.sendClipboard,
+            recvClipboard = prefs.recvClipboard,
+            sendFiles = prefs.sendFiles,
+            recvFiles = prefs.recvFiles,
+            shareHotspot = prefs.shareHotspot,
+            recvHotspot = prefs.recvHotspot,
+            remoteHotspotHostName = prefs.preferredHotspotHostName,
             themeId = prefs.themeId,
             fontId = prefs.fontId,
             accentHex = prefs.accentHex,
@@ -530,35 +636,135 @@ class BrokenPhoneService : Service() {
     fun forceReconnectNow() {
         if (prefs.masterEnabled) {
             transportManager.triggerImmediateReconnect(forceReprobeLan = true)
+            peerMeshManager.triggerReconnectNow()
         }
     }
 
-    fun setFeatureToggles(mic: Boolean? = null, clipboard: Boolean? = null, files: Boolean? = null) {
-        val nextMic = mic ?: prefs.micEnabled
-        val nextClip = clipboard ?: prefs.clipboardEnabled
-        val nextFiles = files ?: prefs.filesEnabled
-        if (nextMic == prefs.micEnabled && nextClip == prefs.clipboardEnabled && nextFiles == prefs.filesEnabled) return
+    /**
+     * Updates THIS device's local Send / Receive directional permissions (never overwrites other devices!)
+     * and advertises updated read-only PEER_CAPS to PC and all connected Android mesh peers.
+     */
+    fun setDirectionalPermissions(
+        sendMic: Boolean? = null,
+        sendClipboard: Boolean? = null,
+        recvClipboard: Boolean? = null,
+        sendFiles: Boolean? = null,
+        recvFiles: Boolean? = null,
+        shareHotspot: Boolean? = null,
+        recvHotspot: Boolean? = null
+    ) {
+        val nextSendMic = sendMic ?: prefs.sendMic
+        val nextSendClip = sendClipboard ?: prefs.sendClipboard
+        val nextRecvClip = recvClipboard ?: prefs.recvClipboard
+        val nextSendFiles = sendFiles ?: prefs.sendFiles
+        val nextRecvFiles = recvFiles ?: prefs.recvFiles
+        val nextShareHs = shareHotspot ?: prefs.shareHotspot
+        val nextRecvHs = recvHotspot ?: prefs.recvHotspot
 
-        prefs.micEnabled = nextMic
-        prefs.clipboardEnabled = nextClip
-        prefs.filesEnabled = nextFiles
-        val nowMs = System.currentTimeMillis()
-        prefs.featureSyncRevision = maxOf(nowMs, prefs.featureSyncRevision + 1L)
+        if (nextSendMic == prefs.sendMic &&
+            nextSendClip == prefs.sendClipboard &&
+            nextRecvClip == prefs.recvClipboard &&
+            nextSendFiles == prefs.sendFiles &&
+            nextRecvFiles == prefs.recvFiles &&
+            nextShareHs == prefs.shareHotspot &&
+            nextRecvHs == prefs.recvHotspot
+        ) return
 
-        if (nextClip && prefs.masterEnabled) clipboardSyncManager.start() else clipboardSyncManager.stop()
+        prefs.sendMic = nextSendMic
+        prefs.sendClipboard = nextSendClip
+        prefs.recvClipboard = nextRecvClip
+        prefs.sendFiles = nextSendFiles
+        prefs.recvFiles = nextRecvFiles
+        prefs.shareHotspot = nextShareHs
+        prefs.recvHotspot = nextRecvHs
+        prefs.capsRevision = maxOf(System.currentTimeMillis(), prefs.capsRevision + 1L)
+
+        if ((nextSendClip || nextRecvClip) && prefs.masterEnabled) {
+            clipboardSyncManager.start()
+        } else {
+            clipboardSyncManager.stop()
+        }
         applyEffectiveCaptureState()
 
         updateState {
             copy(
-                micEnabled = nextMic,
-                clipboardEnabled = nextClip,
-                filesEnabled = nextFiles,
+                micEnabled = nextSendMic,
+                clipboardEnabled = nextSendClip || nextRecvClip,
+                filesEnabled = nextSendFiles || nextRecvFiles,
+                sendMic = nextSendMic,
+                sendClipboard = nextSendClip,
+                recvClipboard = nextRecvClip,
+                sendFiles = nextSendFiles,
+                recvFiles = nextRecvFiles,
+                shareHotspot = nextShareHs,
+                recvHotspot = nextRecvHs,
                 statusDetail = buildStatusSummary(connected, transportLabel, pcName)
             )
         }
-        val pkt = BmicPacket.createJson(ProtocolConstants.TYPE_FEATURE_SYNC, prefs.buildFeaturesJson(), transportManager.nextSequence())
-        if (!transportManager.sendReliablePacket(pkt)) transportManager.sendPacket(pkt)
+        transportManager.sendLocalCapabilitiesNow()
+        peerMeshManager.broadcastCapabilities()
+        InstantHotspotTileService.requestTileUpdate(this)
         refreshNotification(force = true)
+    }
+
+    fun requestRemoteHotspot(
+        hostDeviceId: String? = null,
+        enable: Boolean = true,
+        fromUserAction: Boolean = true
+    ) {
+        if (!prefs.recvHotspot) {
+            ToastHelper.showNow(this, "Turn ON 'Instant Hotspot (Receive)' first")
+            return
+        }
+        if (_state.value.hotspotBusy) return
+        updateState { copy(hotspotBusy = true, hotspotDetail = if (enable) "Waking phone hotspot…" else "Stopping phone hotspot…") }
+        InstantHotspotTileService.requestTileUpdate(this)
+
+        Thread({
+            try {
+                val action = if (enable) "START" else "STOP"
+                val (ok, st) = peerMeshManager.sendHotspotCommandAndAwait(
+                    preferredHostId = hostDeviceId,
+                    action = action,
+                    autoOffMinutes = prefs.hotspotAutoOffMinutes
+                )
+                updateState {
+                    copy(
+                        hotspotBusy = false,
+                        remoteHotspotActive = st.active,
+                        remoteHotspotSsid = st.ssid.ifBlank { remoteHotspotSsid },
+                        remoteHotspotHostName = st.hostDeviceName.ifBlank { remoteHotspotHostName },
+                        remoteHotspotBatteryPct = if (st.batteryPct >= 0) st.batteryPct else remoteHotspotBatteryPct,
+                        remoteHotspotNetType = st.networkType.ifBlank { remoteHotspotNetType },
+                        hotspotDetail = st.detail
+                    )
+                }
+                InstantHotspotTileService.requestTileUpdate(this@BrokenPhoneService)
+                if (ok && st.ssid.isNotBlank()) {
+                    hotspotClientController.applyHotspotReady(st, fromUserAction = fromUserAction)
+                } else if (!ok) {
+                    ToastHelper.showNow(this@BrokenPhoneService, st.detail.ifBlank { "Instant Hotspot request failed" }, longDuration = true)
+                } else if (!enable) {
+                    ToastHelper.showNow(this@BrokenPhoneService, "Hotspot stopped on ${st.hostDeviceName.ifBlank { "Host" }} ✓")
+                }
+            } catch (t: Throwable) {
+                updateState { copy(hotspotBusy = false, hotspotDetail = t.message ?: "Error") }
+                InstantHotspotTileService.requestTileUpdate(this@BrokenPhoneService)
+            }
+        }, "BrokenPhone-HotspotClient").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun setFeatureToggles(mic: Boolean? = null, clipboard: Boolean? = null, files: Boolean? = null) {
+        setDirectionalPermissions(
+            sendMic = mic,
+            sendClipboard = clipboard,
+            recvClipboard = clipboard,
+            sendFiles = files,
+            recvFiles = files
+        )
     }
 
     fun setAppearance(themeId: String, fontId: String, accentHex: String) {
@@ -749,30 +955,12 @@ class BrokenPhoneService : Service() {
     }
 
     private fun reconcileFeaturesFromJson(obj: JSONObject?) {
+        // v3.0: Per-device directional Send/Receive controls stay strictly local to each device
+        // so turning Mic/Clipboard/Files off on Tab NEVER clobbers OnePlus or PC!
         if (obj == null) return
         val remoteRev = obj.optLong("revision", 0L)
         if (remoteRev > prefs.featureSyncRevision) {
-            val nextMic = obj.optBoolean("micEnabled", prefs.micEnabled)
-            val nextClip = obj.optBoolean("clipboardEnabled", prefs.clipboardEnabled)
-            val nextFiles = obj.optBoolean("filesEnabled", prefs.filesEnabled)
-            prefs.micEnabled = nextMic
-            prefs.clipboardEnabled = nextClip
-            prefs.filesEnabled = nextFiles
             prefs.featureSyncRevision = remoteRev
-            if (nextClip && prefs.masterEnabled) clipboardSyncManager.start() else clipboardSyncManager.stop()
-            applyEffectiveCaptureState()
-            updateState {
-                copy(
-                    micEnabled = nextMic,
-                    clipboardEnabled = nextClip,
-                    filesEnabled = nextFiles,
-                    statusDetail = buildStatusSummary(connected, transportLabel, pcName)
-                )
-            }
-            refreshNotification(force = true)
-        } else if (prefs.featureSyncRevision > remoteRev) {
-            val pkt = BmicPacket.createJson(ProtocolConstants.TYPE_FEATURE_SYNC, prefs.buildFeaturesJson(), transportManager.nextSequence())
-            if (!transportManager.sendReliablePacket(pkt)) transportManager.sendPacket(pkt)
         }
     }
 
@@ -844,20 +1032,85 @@ class BrokenPhoneService : Service() {
             ProtocolConstants.TYPE_FEATURE_SYNC -> reconcileFeaturesFromJson(pkt.payloadAsJson())
             ProtocolConstants.TYPE_APPEARANCE_SYNC -> reconcileAppearanceFromJson(pkt.payloadAsJson())
             ProtocolConstants.TYPE_SETTINGS_SYNC -> reconcileSettingsFromJson(pkt.payloadAsJson())
+            ProtocolConstants.TYPE_PEER_CAPS -> {
+                transportManager.updatePcCapabilitiesFromJson(pkt.payloadAsJson())
+            }
+            ProtocolConstants.TYPE_HOTSPOT_CMD -> {
+                val j = pkt.payloadAsJson()
+                val action = j?.optString("action", "STATUS") ?: "STATUS"
+                val autoOff = j?.optInt("autoOffMinutes", prefs.hotspotAutoOffMinutes) ?: prefs.hotspotAutoOffMinutes
+                acquireWakeBurst(15_000L)
+                Thread({
+                    val st = hotspotHostController.handleRemoteCommand(action, autoOff)
+                    val reply = BmicPacket.createJson(ProtocolConstants.TYPE_HOTSPOT_STATUS, st.toJson(), transportManager.nextSequence())
+                    if (!transportManager.sendReliablePacket(reply)) transportManager.sendPacket(reply)
+                }, "BrokenPhone-PcHsCmd").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
             ProtocolConstants.TYPE_CLIP_TEXT,
             ProtocolConstants.TYPE_CLIP_IMAGE_META,
-            ProtocolConstants.TYPE_CLIP_IMAGE_CHUNK -> clipboardSyncManager.handleIncomingPacket(pkt)
+            ProtocolConstants.TYPE_CLIP_IMAGE_CHUNK -> clipboardSyncManager.handleIncomingPacket(
+                pkt,
+                senderDeviceId = "PC",
+                senderLabel = transportManager.pcName.ifBlank { "PC" }
+            )
             ProtocolConstants.TYPE_FILE_OFFER,
             ProtocolConstants.TYPE_FILE_CHUNK,
             ProtocolConstants.TYPE_FILE_COMPLETE,
-            ProtocolConstants.TYPE_FILE_ACK -> fileTransferManager.handleIncomingPacket(pkt)
+            ProtocolConstants.TYPE_FILE_ACK -> fileTransferManager.handleIncomingPacket(
+                pkt,
+                senderDeviceId = "PC",
+                senderLabel = transportManager.pcName.ifBlank { "PC" }
+            )
+        }
+    }
+
+    private fun handleMeshPeerPacket(peerId: String, peerName: String, pkt: BmicPacket) {
+        when (pkt.type) {
+            ProtocolConstants.TYPE_CLIP_TEXT,
+            ProtocolConstants.TYPE_CLIP_IMAGE_META,
+            ProtocolConstants.TYPE_CLIP_IMAGE_CHUNK -> clipboardSyncManager.handleIncomingPacket(
+                pkt,
+                senderDeviceId = peerId,
+                senderLabel = peerName
+            )
+            ProtocolConstants.TYPE_FILE_OFFER,
+            ProtocolConstants.TYPE_FILE_CHUNK,
+            ProtocolConstants.TYPE_FILE_COMPLETE,
+            ProtocolConstants.TYPE_FILE_ACK -> fileTransferManager.handleIncomingPacket(
+                pkt,
+                senderDeviceId = peerId,
+                senderLabel = peerName
+            )
+            ProtocolConstants.TYPE_HOTSPOT_STATUS -> {
+                val j = pkt.payloadAsJson() ?: return
+                val st = HotspotStatusInfo.fromJson(j)
+                updateState {
+                    copy(
+                        hotspotBusy = false,
+                        remoteHotspotActive = st.active,
+                        remoteHotspotSsid = st.ssid.ifBlank { remoteHotspotSsid },
+                        remoteHotspotHostName = st.hostDeviceName.ifBlank { peerName },
+                        remoteHotspotBatteryPct = if (st.batteryPct >= 0) st.batteryPct else remoteHotspotBatteryPct,
+                        remoteHotspotNetType = st.networkType.ifBlank { remoteHotspotNetType },
+                        hotspotDetail = st.detail
+                    )
+                }
+                InstantHotspotTileService.requestTileUpdate(this)
+                if (st.active && st.ssid.isNotBlank() && prefs.recvHotspot) {
+                    hotspotClientController.applyHotspotReady(st, fromUserAction = true)
+                }
+            }
         }
     }
 
     private fun applyEffectiveCaptureState() = synchronized(captureLock) {
         val shouldStream = prefs.masterEnabled
-                && prefs.micEnabled
+                && prefs.sendMic
                 && transportManager.isConnected
+                && transportManager.pcAcceptsMic
                 && assignedRole.equals("ACTIVE", ignoreCase = true)
                 && pcWantsCapture
                 && !yieldCoordinator.isYielded()
@@ -1238,6 +1491,8 @@ class BrokenPhoneService : Service() {
         overlayPill.hide()
         fileTransferManager.dismissOverlay()
         clipboardSyncManager.stop()
+        peerMeshManager.stop()
+        hotspotHostController.cancelAutoOff()
         transportManager.stop("SERVICE_DESTROY")
         yieldCoordinator.stop()
         super.onDestroy()

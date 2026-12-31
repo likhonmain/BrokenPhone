@@ -304,6 +304,9 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool CloseClipboard();
 
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
+
     /// <summary>
     /// Returns the name of the external process currently holding the global Windows clipboard lock
     /// via OpenClipboard (e.g. "MuMuNxMain"), or empty string if unlocked or owned by this process.

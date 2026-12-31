@@ -36,6 +36,10 @@ Dual-Plane framed binary protocol shared across **UDP** (low-latency Opus audio 
 | `17` | `FILE_COMPLETE` | Either | File Lane | JSON (`transferId`, `batchId`, `sha256`, `ok`, `error`) |
 | `18` | `FILE_ACK` | Either | File Lane | JSON (`transferId`, `status`: `ACCEPTED\|DELIVERED\|SAVED\|CANCELLED\|ERROR`, `detail`) |
 | `19` | `SETTINGS_SYNC` | Either | Reliable | JSON (`tailscaleEnabled`, `clipSyncImages`, `clipIgnoreSensitive`, `clipCompressOnBluetooth`, `clipMaxImageMb`, `micCaptureMode`, `micCodec`, `micInputGain`, `micHighPass`, `micNoiseGate`, `micNoiseSuppression`, `defaultPhoneToPcMode`, `stagingAutoCleanHours`, `autoCopyTempDropsToClipboard`, `revision`, `sender`) |
+| `20` | `PEER_CAPS` | Either | Reliable | JSON per-device directional capabilities (`deviceId`, `deviceName`, `deviceType`, `sendMic`, `recvMic`, `sendClipboard`, `recvClipboard`, `sendFiles`, `recvFiles`, `shareHotspot`, `recvHotspot`, `hotspotActive`, `btMac`, `meshPort`, `revision`) — advertised read-only, never overwrites another device's toggles |
+| `21` | `HOTSPOT_STATUS` | Host → Peer | Reliable / Mesh | JSON (`ok`, `active`, `ssid`, `passphrase`, `security`, `band`, `batteryPct`, `networkType`, `hostDeviceId`, `hostDeviceName`, `detail`) |
+| `22` | `HOTSPOT_CMD` | Peer → Host | Reliable / Mesh | JSON (`action`: `STATUS\|START\|STOP`, `requesterDeviceId`, `requesterName`, `autoOffMinutes`) |
+| `23` | `MESH_DIRECTORY` | Hub → Peer | Reliable | JSON (`hubDeviceId`, `hubDeviceName`, `peers[]`) advertising connected peers and capabilities |
 
 ## 2. Default Ports & UUIDs (Isolated from BrokenMic)
 - **LAN Discovery UDP Broadcast Port:** `48819` (`BPHN_DISCOVER_V1`)
@@ -43,6 +47,10 @@ Dual-Plane framed binary protocol shared across **UDP** (low-latency Opus audio 
 - **Reliable Control & Clipboard TCP Port (USB ADB Reverse + LAN/Tailscale Companion):** `48821`
 - **Hardware WoWLAN Wake-on-Packet Port (TCP + UDP):** `48822` (`BPHN_WAKE`)
 - **Parallel Bulk File Transfer TCP Port (USB ADB Reverse + LAN/Tailscale):** `48823`
-- **Bluetooth Classic RFCOMM Service UUID:** `7b425048-4e00-4e45-5400-42524f4b454e`
+- **Android Peer-to-Peer Mesh TCP Port (LAN / Hotspot / Tailscale):** `48824`
+- **Android Peer-to-Peer Mesh Discovery UDP Port:** `48825` (`BPHN_MESH_V1`)
+- **Bluetooth Classic RFCOMM Service UUID (PC Server):** `7b425048-4e00-4e45-5400-42524f4b454e`
+- **Bluetooth Classic RFCOMM Mesh & Instant Hotspot UUID (Android Passive Server):** `7b425048-4e00-4d45-5348-42524f4b454e`
 - **BLE Proximity Beacon Magic:** `"BPHN"` (Company ID `0xFFFF`)
+- **LSPosed `system_server` Hotspot IPC Loopback (UID-checked):** `127.0.0.1:48898`
 - **LSPosed `system_server` Yield IPC Loopback:** `127.0.0.1:48899`

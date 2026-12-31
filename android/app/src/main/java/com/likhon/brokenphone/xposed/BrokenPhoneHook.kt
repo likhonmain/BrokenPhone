@@ -7,10 +7,15 @@ import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
 
 /**
  * Embedded Vector / LSPosed system_server hook (scope: android).
@@ -41,6 +46,8 @@ class BrokenPhoneHook : IXposedHookLoadPackage {
         @Volatile private var cachedTargetUid: Int = -1
         @Volatile private var lastUidResolveMs: Long = 0L
         @Volatile private var lastAlivePingMs: Long = 0L
+        private val hotspotBridgeStarted = AtomicBoolean(false)
+        private val hotspotIpcToken: String = java.util.UUID.randomUUID().toString().replace("-", "")
     }
 
     private fun isTargetHansPkg(hansPkg: Any?): Boolean {
@@ -97,6 +104,7 @@ class BrokenPhoneHook : IXposedHookLoadPackage {
         hookActiveServices(lpparam.classLoader)
         hookFreezerExemption(lpparam.classLoader)
         hookClipboardService(lpparam.classLoader)
+        startHotspotIpcBridge()
     }
 
     /**
@@ -117,7 +125,7 @@ class BrokenPhoneHook : IXposedHookLoadPackage {
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastAlivePingMs > 25_000L) {
                                     lastAlivePingMs = now
-                                    sendAsync("HOOK_ALIVE")
+                                    sendAsync("HOOK_ALIVE:$hotspotIpcToken")
                                 }
                             }
                         } catch (_: Throwable) {}
@@ -232,7 +240,7 @@ class BrokenPhoneHook : IXposedHookLoadPackage {
         if (pkg.isBlank()) return
         if (pkg == TARGET_PKG) {
             // Confirm hook liveness asynchronously when BrokenPhone itself touches OP_RECORD_AUDIO
-            sendAsync("HOOK_ALIVE")
+            sendAsync("HOOK_ALIVE:$hotspotIpcToken")
             return
         }
         // Synchronously wait up to 35ms for BrokenPhone to release AudioRecord before other app grabs HAL
@@ -638,6 +646,275 @@ class BrokenPhoneHook : IXposedHookLoadPackage {
                 }
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    // =========================================================================
+    //  4) SYSTEM_SERVER INSTANT HOTSPOT BRIDGE (127.0.0.1:48898, UID-Verified)
+    //     Runs purely on its own daemon thread so it NEVER blocks system_server!
+    //     Calls official TetheringManager + WifiManager.getSoftApConfiguration()
+    //     as UID 1000 so real mobile-data NAT hotspot works even screen-off.
+    // =========================================================================
+    private fun startHotspotIpcBridge() {
+        if (!hotspotBridgeStarted.compareAndSet(false, true)) return
+        Thread({
+            try {
+                val srv = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), ProtocolConstants.HOTSPOT_IPC_PORT))
+                }
+                XposedBridge.log("BrokenPhoneHook: Hotspot system_server IPC listening on 127.0.0.1:${ProtocolConstants.HOTSPOT_IPC_PORT}")
+                while (!srv.isClosed) {
+                    val client = try { srv.accept() } catch (_: Throwable) { break }
+                    Thread({
+                        try {
+                            client.use { s ->
+                                s.soTimeout = 5000
+                                val rawLine = BufferedReader(InputStreamReader(s.getInputStream())).readLine()?.trim().orEmpty()
+                                val parts = rawLine.split('|', limit = 2)
+                                val cmdOnly = parts[0].trim()
+                                val providedToken = parts.getOrNull(1)?.trim().orEmpty()
+                                val tokenMatch = providedToken.isNotEmpty() && providedToken == hotspotIpcToken
+                                if (!tokenMatch && !verifyLoopbackCallerIsBrokenPhone(s.port)) {
+                                    // Push token over trusted 48899 yield channel so BrokenPhone learns it even if /proc/net/tcp is SELinux-hidden
+                                    sendAsync("HOOK_ALIVE:$hotspotIpcToken")
+                                    val denied = JSONObject().put("ok", false).put("detail", "Unauthorized caller UID")
+                                    s.getOutputStream().write((denied.toString() + "\n").toByteArray(Charsets.UTF_8))
+                                    s.getOutputStream().flush()
+                                    return@use
+                                }
+                                val reply = handleHotspotIpcCommand(cmdOnly)
+                                s.getOutputStream().write((reply.toString() + "\n").toByteArray(Charsets.UTF_8))
+                                s.getOutputStream().flush()
+                            }
+                        } catch (t: Throwable) {
+                            XposedBridge.log("BrokenPhoneHook: Hotspot IPC client error: $t")
+                        }
+                    }, "BrokenPhoneHook-HotspotWorker").apply {
+                        isDaemon = true
+                        start()
+                    }
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("BrokenPhoneHook: Hotspot IPC server failed: $t")
+                hotspotBridgeStarted.set(false)
+            }
+        }, "BrokenPhoneHook-HotspotIpc").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** Verifies via kernel /proc/net/tcp(6) that the loopback client socket belongs strictly to com.likhon.brokenphone. */
+    private fun verifyLoopbackCallerIsBrokenPhone(clientPort: Int): Boolean {
+        if (clientPort <= 0) return false
+        // Ensure cachedTargetUid is populated
+        isTargetUid(10001)
+        val expectedUid = cachedTargetUid
+        if (expectedUid <= 10000) return false
+
+        val hexPort = String.format("%04X", clientPort)
+        for (procPath in listOf("/proc/net/tcp", "/proc/net/tcp6")) {
+            try {
+                val f = File(procPath)
+                if (!f.canRead()) continue
+                val matched = f.useLines { lines ->
+                    lines.any { line ->
+                        val parts = line.trim().split(Regex("\\s+"))
+                        if (parts.size >= 8) {
+                            val localAddr = parts[1] // e.g. 0100007F:C4A1
+                            val uid = parts[7].toIntOrNull() ?: -1
+                            localAddr.endsWith(":$hexPort", ignoreCase = true) && uid == expectedUid
+                        } else {
+                            false
+                        }
+                    }
+                }
+                if (matched) return true
+            } catch (_: Throwable) {}
+        }
+        return false
+    }
+
+    private fun getSystemContextSafe(): android.content.Context? {
+        return try {
+            val atCls = XposedHelpers.findClassIfExists("android.app.ActivityThread", null) ?: return null
+            val at = XposedHelpers.callStaticMethod(atCls, "currentActivityThread") ?: return null
+            XposedHelpers.callMethod(at, "getSystemContext") as? android.content.Context
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun handleHotspotIpcCommand(cmd: String): JSONObject {
+        val ctx = getSystemContextSafe()
+            ?: return JSONObject().put("ok", false).put("detail", "SystemContext unavailable")
+
+        return when (cmd.uppercase()) {
+            "HOTSPOT_STATUS" -> readSoftApStatusJson(ctx, ok = true, detail = "Status read via system_server")
+            "HOTSPOT_START" -> {
+                val before = readSoftApStatusJson(ctx, ok = true, detail = "Already active")
+                if (before.optBoolean("active", false)) {
+                    before
+                } else {
+                    val err = invokeStartWifiTethering(ctx)
+                    if (err != null) {
+                        readSoftApStatusJson(ctx, ok = false, detail = err)
+                    } else {
+                        // Wait up to 4s for SoftAP state to transition to ENABLED (13)
+                        var status = readSoftApStatusJson(ctx, ok = true, detail = "Hotspot starting")
+                        for (i in 0 until 24) {
+                            if (status.optBoolean("active", false)) break
+                            try { Thread.sleep(160L) } catch (_: InterruptedException) { break }
+                            status = readSoftApStatusJson(ctx, ok = true, detail = "Hotspot active")
+                        }
+                        if (!status.optBoolean("active", false)) {
+                            status.put("ok", false).put("detail", "Tethering requested but SoftAP did not become active in time")
+                        } else {
+                            status.put("ok", true).put("detail", "Hotspot active")
+                        }
+                    }
+                }
+            }
+            "HOTSPOT_STOP" -> {
+                val err = invokeStopWifiTethering(ctx)
+                if (err != null) {
+                    readSoftApStatusJson(ctx, ok = false, detail = err)
+                } else {
+                    for (i in 0 until 15) {
+                        val st = readSoftApStatusJson(ctx, ok = true, detail = "Hotspot stopped")
+                        if (!st.optBoolean("active", false)) return st
+                        try { Thread.sleep(140L) } catch (_: InterruptedException) { break }
+                    }
+                    readSoftApStatusJson(ctx, ok = true, detail = "Hotspot stop requested")
+                }
+            }
+            else -> JSONObject().put("ok", false).put("detail", "Unknown command: $cmd")
+        }
+    }
+
+    private fun readSoftApStatusJson(ctx: android.content.Context, ok: Boolean, detail: String): JSONObject {
+        val out = JSONObject()
+            .put("ok", ok)
+            .put("active", false)
+            .put("ssid", "")
+            .put("passphrase", "")
+            .put("security", "WPA2")
+            .put("band", "5GHz")
+            .put("detail", detail)
+        try {
+            val wm = ctx.getSystemService(android.content.Context.WIFI_SERVICE) ?: return out
+            val apState = (XposedHelpers.callMethod(wm, "getWifiApState") as? Int) ?: -1
+            // WifiManager.WIFI_AP_STATE_ENABLED == 13
+            out.put("active", apState == 13)
+
+            // Android 11–16: WifiManager.getSoftApConfiguration()
+            val cfg = try { XposedHelpers.callMethod(wm, "getSoftApConfiguration") } catch (_: Throwable) { null }
+            if (cfg != null) {
+                var ssid = try {
+                    val ws = XposedHelpers.callMethod(cfg, "getWifiSsid")
+                    val raw = ws?.toString()?.trim().orEmpty()
+                    raw.removeSurrounding("\"")
+                } catch (_: Throwable) { "" }
+                if (ssid.isBlank()) {
+                    ssid = (try { XposedHelpers.callMethod(cfg, "getSsid") as? String } catch (_: Throwable) { null })
+                        ?.trim()?.removeSurrounding("\"").orEmpty()
+                }
+                val pass = (try { XposedHelpers.callMethod(cfg, "getPassphrase") as? String } catch (_: Throwable) { null }).orEmpty()
+                val secType = (try { XposedHelpers.callMethod(cfg, "getSecurityType") as? Int } catch (_: Throwable) { 1 }) ?: 1
+                val secLabel = when (secType) {
+                    0 -> "OPEN"
+                    3 -> "WPA3"
+                    else -> "WPA2" // 1=WPA2_PSK, 2=WPA3_SAE_TRANSITION (compatible with WPA2 clients too!)
+                }
+                val band = (try { XposedHelpers.callMethod(cfg, "getBand") as? Int } catch (_: Throwable) { 2 }) ?: 2
+                val bandLabel = when {
+                    (band and 4) != 0 -> "6GHz"
+                    (band and 2) != 0 -> "5GHz"
+                    else -> "2.4GHz"
+                }
+                out.put("ssid", ssid)
+                    .put("passphrase", pass)
+                    .put("security", secLabel)
+                    .put("band", bandLabel)
+            }
+        } catch (t: Throwable) {
+            out.put("detail", "SoftAp read warning: ${t.message}")
+        }
+        return out
+    }
+
+    private fun invokeStartWifiTethering(ctx: android.content.Context): String? {
+        // Path A: Android 11-16 TetheringManager.startTethering(TetheringRequest, Executor, StartTetheringCallback)
+        try {
+            val tm = ctx.getSystemService("tethering")
+            if (tm != null) {
+                val reqBuilderCls = XposedHelpers.findClassIfExists(
+                    "android.net.TetheringManager\$TetheringRequest\$Builder",
+                    tm.javaClass.classLoader
+                )
+                val cbCls = XposedHelpers.findClassIfExists(
+                    "android.net.TetheringManager\$StartTetheringCallback",
+                    tm.javaClass.classLoader
+                )
+                if (reqBuilderCls != null && cbCls != null) {
+                    val builder = XposedHelpers.newInstance(reqBuilderCls, 0 /* TETHERING_WIFI */)
+                    runCatching { XposedHelpers.callMethod(builder, "setShouldShowEntitlementUi", false) }
+                    val request = XposedHelpers.callMethod(builder, "build")
+                    val executor = java.util.concurrent.Executor { r -> r.run() }
+                    val cbProxy = java.lang.reflect.Proxy.newProxyInstance(
+                        cbCls.classLoader,
+                        arrayOf(cbCls)
+                    ) { _, _, _ -> null }
+                    XposedHelpers.callMethod(tm, "startTethering", request, executor, cbProxy)
+                    return null
+                }
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("BrokenPhoneHook: TetheringManager.startTethering failed, trying ConnectivityManager: $t")
+        }
+
+        // Path B: ConnectivityManager.startTethering(0, false, OnStartTetheringCallback)
+        return try {
+            val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                ?: return "ConnectivityManager unavailable"
+            val cbCls = XposedHelpers.findClassIfExists(
+                "android.net.ConnectivityManager\$OnStartTetheringCallback",
+                cm.javaClass.classLoader
+            )
+            // Find matching startTethering(int, boolean, OnStartTetheringCallback)
+            val m = cm.javaClass.methods.firstOrNull {
+                it.name == "startTethering" && it.parameterTypes.size == 3 && it.parameterTypes[0] == Int::class.javaPrimitiveType
+            }
+            if (m != null) {
+                val cbArg: Any? = if (cbCls != null && !cbCls.isInterface) null else null
+                m.invoke(cm, 0, false, cbArg)
+                null
+            } else {
+                "No compatible startTethering method found"
+            }
+        } catch (t: Throwable) {
+            "startTethering failed: ${t.message}"
+        }
+    }
+
+    private fun invokeStopWifiTethering(ctx: android.content.Context): String? {
+        try {
+            val tm = ctx.getSystemService("tethering")
+            if (tm != null) {
+                XposedHelpers.callMethod(tm, "stopTethering", 0 /* TETHERING_WIFI */)
+                return null
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("BrokenPhoneHook: TetheringManager.stopTethering failed, trying ConnectivityManager: $t")
+        }
+        return try {
+            val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+                ?: return "ConnectivityManager unavailable"
+            XposedHelpers.callMethod(cm, "stopTethering", 0)
+            null
+        } catch (t: Throwable) {
+            "stopTethering failed: ${t.message}"
         }
     }
 }

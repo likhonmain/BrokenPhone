@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Optional release tag (e.g. v2.0.1) to publish a GitHub Release manually'
+        description: 'Optional release tag (e.g. v3.0.0) to publish a GitHub Release manually'
         required: false
         default: ''
 
@@ -77,7 +77,7 @@ jobs:
           } else {
             [xml]$csproj = Get-Content "windows/BrokenPhone.App/BrokenPhone.App.csproj"
             $ver = ($csproj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ } | Select-Object -First 1)
-            if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "2.0.0" }
+            if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "3.0.0" }
           }
           Write-Host "Using Windows Package Version: $ver"
           "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
@@ -237,7 +237,7 @@ jobs:
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || '') }}"
           if [ -z "$TAG" ]; then
             VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n 1)
-            TAG="v${VER:-2.0.1}"
+            TAG="v${VER:-3.0.0}"
           fi
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           cd release-assets
@@ -257,20 +257,27 @@ jobs:
           body: |
             ## BrokenPhone ${{ env.RELEASE_TAG }}
 
-            All-in-one **Phone ↔ Windows Bridge** uniting **On-Demand Wireless Microphone** (100% `BrokenMic` parity), **Two-Way Clipboard Sync** (text, links & images + LSPosed background bypass), and **Clutter-Free Hybrid File Transfer** (Floating Drop Card, `Ctrl+Alt+V` Smart Paste, Win11 Top-Level Right-Click Menu, Quick-Drop Edge Dock, and 1-Tap Android Quick-Folder Inbox) on top of a 4-tier auto-switching transport mesh (**USB ADB → LAN Wi-Fi → Tailscale → Bluetooth RFCOMM**).
+            All-in-one **Multi-Device Android ↔ Windows Continuity Mesh** uniting **On-Demand Wireless Microphone**, **Loop-Proof Two-Way Clipboard Sync** (text, links & images), **Multi-Target Clutter-Free File Transfer**, **Directional Per-Device Send/Receive Controls**, and **1-Tap Instant Hotspot over Offline Bluetooth RFCOMM** across a 4-tier auto-switching transport mesh (**USB ADB → LAN Wi-Fi → Tailscale → Bluetooth RFCOMM**).
+
+            ### What's New in ${{ env.RELEASE_TAG }}
+            - **Symmetric Multi-Device Mesh (`:48824` TCP / `:48825` UDP / Passive BT RFCOMM):** Connect your Windows PC, primary phone, tablet, and secondary phone together with `MESH_DIRECTORY` peer discovery and offline Bluetooth Classic wake.
+            - **Directional Per-Device Send/Receive Controls (`PEER_CAPS`):** Independent local toggles for Microphone, Clipboard, Files, and Instant Hotspot (`Send` & `Receive` separately) — never overwrites another device's preferences, and capability-aware mic arbitration skips devices with `Send Mic = OFF`.
+            - **1-Tap Instant Hotspot (Zero UAC on Windows, Tier 1 Auto-Join on Android):** Wake a paired rooted/LSPosed phone over offline Bluetooth RFCOMM (`127.0.0.1:48898` UID/token-authenticated `system_server` `TetheringManager` bridge or root fallback), auto-join on Windows via native `wlanapi.dll` per-user profiles, and auto-connect on unrooted Android tablets via `ACTION_WIFI_ADD_NETWORKS`, `WifiNetworkSuggestion`, and the **Instant Hotspot Quick Settings tile**.
+            - **Loop-Proof Triangle Clipboard Relay:** `clipId`, `originDeviceId`, `hopCount`, `seenBy`, and CRLF/LF canonical SHA-256 guards prevent duplicate applies and ping-pong bounces across 3+ connected devices.
+            - **Multi-Target File Transfer:** Send files from Windows or Android's Share Sheet to **PC**, **a specific peer**, or **All Devices**, honoring each receiver's `RecvFiles` permission.
 
             ### Downloads
-            - **`BrokenPhone-Windows-x64-Setup.exe`** — **Recommended** standard Windows 11/10 x64 installer (self-contained, no .NET install required; installs cleanly to `C:\Program Files\BrokenPhone` matching the `.msi` path, automatically migrates legacy `AppData` installs, refreshes pinned Taskbar / Start Menu / Desktop / `SendTo` shortcuts & Firewall rules, and launches unelevated).
+            - **`BrokenPhone-Windows-x64-Setup.exe`** — **Recommended** standard Windows 11/10 x64 installer (self-contained, no .NET install required; installs cleanly to `C:\Program Files\BrokenPhone` matching the `.msi` path, migrates legacy `AppData` installs, refreshes pinned Taskbar / Start Menu / Desktop / `SendTo` shortcuts & Firewall rules, and launches unelevated).
             - **`BrokenPhone-Windows-x64.msi`** — Standard per-machine Windows Installer `.msi` package (`C:\Program Files\BrokenPhone`, same canonical path as `.exe`; stops running instances before validation, cleans up prior `.exe` installs, updates pinned Taskbar & Start Menu shortcuts, refreshes Firewall rules, and offers Finish-screen launch).
             - **`BrokenPhone-Windows-x64-Portable.zip`** — True self-contained portable edition (no install, no .NET runtime, and no signing required; keeps config and staging locally inside `./Data`).
-            - **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** — Android 10–16 app + embedded Vector/LSPosed module + offline QR scanner in a single APK.
+            - **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** — Android 10–16 app + embedded Vector/LSPosed module + offline QR scanner + Instant Hotspot Quick Settings tile in a single APK.
             - **`SHA256SUMS.txt`** — SHA-256 verification checksums.
 
             ### First-Time Setup
             1. Install **`BrokenPhone-Windows-x64-Setup.exe`** (or **`.msi`** / **`Portable.zip`**) on Windows. Optional: click **Enable** under `Files` settings to register the native Windows 11 top-level right-click menu; click **Install** under `Mic` for VB-CABLE virtual microphone routing.
-            2. Install **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** on your Android phone and tap **Scan QR** in the `Core` tab to pair instantly.
-            3. **Root/LSPosed users:** Enable **BrokenPhone** in Vector/LSPosed for **System Framework (`android`)** and tap **Apply 1-Tap KernelSU Optimizations** in Settings for background clipboard sync, Doze immunity, and pre-emptive mic yield.
-            4. Flip the **Master Switch** ON — your phone and PC stay connected seamlessly over Wi-Fi, Tailscale, USB, or Bluetooth!
+            2. Install **`BrokenPhone-Android-${{ env.RELEASE_TAG }}.apk`** on your Android phone(s) or tablet and tap **Scan QR** in the `Core` tab to pair with your PC or another Android peer.
+            3. **Root/LSPosed host users:** Enable **BrokenPhone** in Vector/LSPosed for **System Framework (`android`)** and tap **Apply 1-Tap KernelSU Optimizations** in Settings for background clipboard sync, Doze immunity, pre-emptive mic yield, and screen-off Instant Hotspot hosting.
+            4. Flip the **Master Switch** ON — your devices stay connected seamlessly over USB, Wi-Fi, Tailscale, or Bluetooth!
           files: |
             release-assets/BrokenPhone-Windows-x64-Setup.exe
             release-assets/BrokenPhone-Windows-x64.msi

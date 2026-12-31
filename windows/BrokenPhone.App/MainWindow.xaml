@@ -68,7 +68,7 @@
                                    VerticalAlignment="Center" Margin="10,0,0,0"/>
                         <Border Background="{DynamicResource BrushCardHover}" CornerRadius="6" Padding="5.5,1.5"
                                 Margin="7,0,0,0" VerticalAlignment="Center">
-                            <TextBlock x:Name="SidebarVersionText" Text="v2.0.3" FontFamily="{DynamicResource FontMono}" FontSize="9.5"
+                            <TextBlock x:Name="SidebarVersionText" Text="v3.0.0" FontFamily="{DynamicResource FontMono}" FontSize="9.5"
                                        FontWeight="SemiBold" Foreground="{DynamicResource BrushTextSecondary}"/>
                         </Border>
                     </StackPanel>
@@ -297,6 +297,8 @@
                                                        FontSize="12" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                                            <Button x:Name="HotspotQuickBtn" Style="{StaticResource TintedBtn}" Content="Instant Hotspot"
+                                                    Padding="11,6.5" FontSize="11.5" Margin="0,0,8,0" Click="HotspotQuickBtn_Click"/>
                                             <Button x:Name="TailscaleQuickBtn" Style="{StaticResource QuietBtn}" Content="Tailscale: ON"
                                                     Padding="11,6.5" FontSize="11.5" Margin="0,0,10,0" Click="TailscaleQuickBtn_Click"/>
                                             <Border Style="{StaticResource MinimalWell}" Padding="12,7">
@@ -349,62 +351,86 @@
                                 </Grid.ColumnDefinitions>
 
                                 <StackPanel Grid.Column="0">
-                                    <!-- Synced Modules -->
-                                    <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,14">
+                                    <!-- Receive Section (Incoming to this PC — Local Per-Device Controls) -->
+                                    <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
                                         <StackPanel>
                                             <Grid Margin="0,0,0,10">
-                                                <TextBlock Text="SYNCED MODULES" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
-                                                <TextBlock Text="PC ↔ Phone Live" FontSize="11" FontWeight="Medium"
+                                                <TextBlock Text="RECEIVE ON THIS PC" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Incoming · This Device Only" FontSize="10.5" FontWeight="Medium"
                                                            Foreground="{DynamicResource BrushBrandLink}" HorizontalAlignment="Right"/>
                                             </Grid>
 
-                                            <Grid Margin="0,2,0,10">
+                                            <Grid Margin="0,2,0,9">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Border Width="28" Height="28" CornerRadius="8" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                <Border Width="26" Height="26" CornerRadius="7.5" Margin="0,0,10,0" VerticalAlignment="Center">
                                                     <Border.Background>
                                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                                             <GradientStop Color="#FF6D3F" Offset="0"/><GradientStop Color="#E8481C" Offset="1"/>
                                                         </LinearGradientBrush>
                                                     </Border.Background>
                                                     <Path Data="M9,3 A3,3 0 0,1 15,3 L15,10 A3,3 0 0,1 9,10 Z M6,10 A6,6 0 0,0 18,10 M12,16 L12,21"
-                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" Width="13" Height="13" Stretch="Uniform"/>
+                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" Width="12" Height="12" Stretch="Uniform"/>
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                    <TextBlock Text="Wireless Microphone" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                    <TextBlock Text="Microphone (Receive)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
                                                     <TextBlock x:Name="ModMicSub" Text="On-demand 48 kHz Opus · Mic free when idle"
-                                                               FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                               FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                                <CheckBox x:Name="ModMicToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="FeatureToggle_Click"/>
+                                                <CheckBox x:Name="ModMicToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="DirectionalToggle_Click"/>
                                             </Grid>
-                                            <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="38,0,0,10"/>
+                                            <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="36,0,0,9"/>
 
-                                            <Grid Margin="0,0,0,10">
+                                            <Grid Margin="0,0,0,9">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Border Width="28" Height="28" CornerRadius="8" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                <Border Width="26" Height="26" CornerRadius="7.5" Margin="0,0,10,0" VerticalAlignment="Center">
                                                     <Border.Background>
                                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                                             <GradientStop Color="#7065EE" Offset="0"/><GradientStop Color="#5148CF" Offset="1"/>
                                                         </LinearGradientBrush>
                                                     </Border.Background>
                                                     <Path Data="M9,4 L15,4 L15,7 L9,7 Z M6,6 L5,6 L5,20 L19,20 L19,6 L18,6"
-                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform"/>
+                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" Width="12" Height="12" Stretch="Uniform"/>
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                    <TextBlock Text="Clipboard Sync" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
-                                                    <TextBlock x:Name="ModClipSub" Text="Two-way text, links &amp; images"
-                                                               FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="Clipboard (Receive)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                    <TextBlock x:Name="ModClipSub" Text="Accept text, links &amp; images from paired devices"
+                                                               FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                                <CheckBox x:Name="ModClipToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="FeatureToggle_Click"/>
+                                                <CheckBox x:Name="ModClipToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="DirectionalToggle_Click"/>
                                             </Grid>
-                                            <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="38,0,0,10"/>
+                                            <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="36,0,0,9"/>
+
+                                            <Grid Margin="0,0,0,9">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="26" Height="26" CornerRadius="7.5" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#2FC356" Offset="0"/><GradientStop Color="#1E9B3F" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                    <Path Data="M3,6 L10,6 L12,8.5 L21,8.5 L21,19 L3,19 Z"
+                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" Width="12" Height="12" Stretch="Uniform"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <TextBlock Text="Files (Receive)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                    <TextBlock x:Name="ModFilesSub" Text="Floating Drop Card &amp; Smart Paste from devices"
+                                                               FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="ModFilesToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="DirectionalToggle_Click"/>
+                                            </Grid>
+                                            <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="36,0,0,9"/>
 
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
@@ -412,21 +438,79 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Border Width="28" Height="28" CornerRadius="8" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                <Border Width="26" Height="26" CornerRadius="7.5" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#1F8BFF" Offset="0"/><GradientStop Color="#006AE6" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                    <Path Data="M5,10 A9,9 0 0,1 19,10 M8,13 A5,5 0 0,1 16,13 M12,17 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0"
+                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeStartLineCap="Round" Width="13" Height="13" Stretch="Uniform"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <TextBlock Text="Instant Hotspot (Receive)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                    <TextBlock x:Name="ModHotspotSub" Text="Wake phone via BT &amp; auto-join hotspot Wi-Fi"
+                                                               FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="ModRecvHotspotToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="DirectionalToggle_Click"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Send Section (Outgoing from this PC — Local Per-Device Controls) -->
+                                    <Border Style="{StaticResource MinimalCard}" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <Grid Margin="0,0,0,10">
+                                                <TextBlock Text="SEND FROM THIS PC" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Outgoing · This Device Only" FontSize="10.5" FontWeight="Medium"
+                                                           Foreground="{DynamicResource BrushTealText}" HorizontalAlignment="Right"/>
+                                            </Grid>
+
+                                            <Grid Margin="0,2,0,9">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="26" Height="26" CornerRadius="7.5" Margin="0,0,10,0" VerticalAlignment="Center">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#7065EE" Offset="0"/><GradientStop Color="#5148CF" Offset="1"/>
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                    <Path Data="M9,4 L15,4 L15,7 L9,7 Z M6,6 L5,6 L5,20 L19,20 L19,6 L18,6"
+                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" Width="12" Height="12" Stretch="Uniform"/>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <TextBlock Text="Clipboard (Send)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                    <TextBlock Text="Push PC copies to all devices with Receive ON"
+                                                               FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="ModSendClipToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="DirectionalToggle_Click"/>
+                                            </Grid>
+                                            <Border Height="1" Background="{DynamicResource BrushHairline}" Margin="36,0,0,9"/>
+
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Width="26" Height="26" CornerRadius="7.5" Margin="0,0,10,0" VerticalAlignment="Center">
                                                     <Border.Background>
                                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                                                             <GradientStop Color="#2FC356" Offset="0"/><GradientStop Color="#1E9B3F" Offset="1"/>
                                                         </LinearGradientBrush>
                                                     </Border.Background>
                                                     <Path Data="M3,6 L10,6 L12,8.5 L21,8.5 L21,19 L3,19 Z"
-                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform"/>
+                                                          Stroke="#FFFFFFFF" StrokeThickness="1.8" StrokeLineJoin="Round" Width="12" Height="12" Stretch="Uniform"/>
                                                 </Border>
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
-                                                    <TextBlock Text="File Transfer" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
-                                                    <TextBlock x:Name="ModFilesSub" Text="Floating Drop Card &amp; Quick-Drop Dock"
-                                                               FontSize="11" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="Files (Send)" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource BrushTextPrimary}"/>
+                                                    <TextBlock Text="Send files via Edge Dock, Right-Click, or Ctrl+Alt+S"
+                                                               FontSize="10.5" Foreground="{DynamicResource BrushTextSecondary}" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
-                                                <CheckBox x:Name="ModFilesToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="FeatureToggle_Click"/>
+                                                <CheckBox x:Name="ModSendFilesToggle" Grid.Column="2" Style="{StaticResource CompactSwitch}" IsChecked="True" Click="DirectionalToggle_Click"/>
                                             </Grid>
                                         </StackPanel>
                                     </Border>
@@ -435,11 +519,11 @@
                                     <Border Style="{StaticResource MinimalCard}">
                                         <StackPanel>
                                             <Grid Margin="0,0,0,8">
-                                                <TextBlock Text="CONNECTED DEVICES" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="CONNECTED MESH DEVICES" Style="{StaticResource SectionEyebrow}" VerticalAlignment="Center"/>
                                                 <TextBlock x:Name="PhoneCountText" Text="0 online" FontFamily="{DynamicResource FontMono}"
                                                            FontSize="10.5" Foreground="{DynamicResource BrushTextMuted}" HorizontalAlignment="Right"/>
                                             </Grid>
-                                            <TextBlock x:Name="NoPhonesHint" Text="No phones online yet. Open BrokenPhone on Android over USB, Wi-Fi, Tailscale, or Bluetooth."
+                                            <TextBlock x:Name="NoPhonesHint" Text="No devices online yet. Open BrokenPhone on your phone or tablet over USB, Wi-Fi, Tailscale, or Bluetooth."
                                                        FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" TextWrapping="Wrap"/>
                                             <StackPanel x:Name="PhonesListPanel" Margin="0,4,0,0"/>
                                         </StackPanel>
@@ -690,8 +774,13 @@
                                             <TextBlock x:Name="FilesStatusTitle" Text="Ready to send &amp; receive" FontSize="16.5" FontWeight="Bold"
                                                        Foreground="{DynamicResource BrushTextPrimary}" Margin="0,2,0,0"/>
                                         </StackPanel>
-                                        <CheckBox x:Name="FilesSectionToggle" Style="{StaticResource CompactSwitch}"
-                                                  HorizontalAlignment="Right" VerticalAlignment="Top" IsChecked="True" Click="FeatureToggle_Click"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                            <TextBlock Text="Send To:" FontSize="11.5" Foreground="{DynamicResource BrushTextSecondary}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                            <ComboBox x:Name="FileTargetCombo" Width="168" Height="28" FontSize="11.5" Margin="0,0,10,0"
+                                                      SelectionChanged="FileTargetCombo_SelectionChanged"/>
+                                            <CheckBox x:Name="FilesSectionToggle" Style="{StaticResource CompactSwitch}"
+                                                      VerticalAlignment="Center" IsChecked="True" Click="FeatureToggle_Click"/>
+                                        </StackPanel>
                                     </Grid>
 
                                     <Border x:Name="FilesDropBox" AllowDrop="True"

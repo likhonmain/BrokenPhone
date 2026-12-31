@@ -29,6 +29,7 @@ import com.likhon.brokenphone.protocol.ProtocolConstants
 import com.likhon.brokenphone.root.RootHelper
 import com.likhon.brokenphone.service.IncomingFileActionReceiver
 import com.likhon.brokenphone.service.IncomingFileOverlay
+import com.likhon.brokenphone.transport.PeerMeshManager
 import com.likhon.brokenphone.transport.TransportKind
 import com.likhon.brokenphone.transport.TransportManager
 import com.likhon.brokenphone.ui.IncomingFileActivity
@@ -53,7 +54,9 @@ data class PendingIncomingFile(
     val mimeType: String,
     val fileSize: Long,
     val stagedPath: String,
-    val receivedAtMs: Long = System.currentTimeMillis()
+    val receivedAtMs: Long = System.currentTimeMillis(),
+    val senderDeviceId: String = "PC",
+    val senderName: String = "PC"
 )
 
 data class ActiveTransferInfo(
@@ -79,7 +82,8 @@ data class ActiveTransferInfo(
 class FileTransferManager(
     private val context: Context,
     private val prefs: PrefsManager,
-    private val transport: TransportManager
+    private val transport: TransportManager,
+    private val peerMesh: PeerMeshManager
 ) {
     private data class IncomingSession(
         val transferId: String,
@@ -90,6 +94,8 @@ class FileTransferManager(
         val expectedSha256: String,
         val stagedFile: File,
         val raf: RandomAccessFile,
+        val senderDeviceId: String = "PC",
+        val senderName: String = "PC",
         var bytesWritten: Long = 0L,
         var lastActivityMs: Long = System.currentTimeMillis()
     )
@@ -164,135 +170,215 @@ class FileTransferManager(
         action: String = ProtocolConstants.ACTION_FLOATING_CARD,
         persistence: String = ProtocolConstants.PERSIST_TEMP,
         onComplete: (ok: Boolean, message: String) -> Unit = { _, _ -> }
+    ) = sendUrisToTarget(uris, targetDeviceId = "PC", action = action, persistence = persistence, onComplete = onComplete)
+
+    /**
+     * Sends 1 or more URIs to PC ("PC"), a specific connected Android mesh peer (deviceId), or "ALL".
+     * Enforces local prefs.sendFiles AND remote peer's advertised recvFiles capability!
+     */
+    fun sendUrisToTarget(
+        uris: List<Uri>,
+        targetDeviceId: String = "PC",
+        action: String = ProtocolConstants.ACTION_FLOATING_CARD,
+        persistence: String = ProtocolConstants.PERSIST_TEMP,
+        onComplete: (ok: Boolean, message: String) -> Unit = { _, _ -> }
     ) {
-        if (!prefs.masterEnabled || !prefs.filesEnabled) {
-            onComplete(false, "File Transfer is turned off.")
+        if (!prefs.masterEnabled || !prefs.sendFiles) {
+            onComplete(false, "Send Files is turned off on this device.")
             return
         }
         if (uris.isEmpty()) {
             onComplete(false, "No files selected.")
             return
         }
-        if (!transport.isConnected) {
-            onComplete(false, "PC not connected.")
+
+        val targetIds = mutableListOf<String>()
+        when (targetDeviceId.uppercase()) {
+            "ALL" -> {
+                if (transport.isConnected && transport.pcAcceptsFiles) targetIds.add("PC")
+                peerMesh.getConnectedPeerInfos().filter { it.recvFiles }.forEach { targetIds.add(it.deviceId) }
+            }
+            "PC" -> {
+                if (!transport.isConnected) {
+                    onComplete(false, "PC not connected.")
+                    return
+                }
+                if (!transport.pcAcceptsFiles) {
+                    onComplete(false, "Receive Files is turned off on PC.")
+                    return
+                }
+                targetIds.add("PC")
+            }
+            else -> {
+                val peer = peerMesh.getConnectedPeerInfos().firstOrNull { it.deviceId == targetDeviceId }
+                if (peer == null) {
+                    onComplete(false, "Selected device is not connected.")
+                    return
+                }
+                if (!peer.recvFiles) {
+                    onComplete(false, "Receive Files is turned off on ${peer.deviceName}.")
+                    return
+                }
+                targetIds.add(peer.deviceId)
+            }
+        }
+
+        if (targetIds.isEmpty()) {
+            onComplete(false, "No connected device accepting files.")
             return
         }
 
         sendExecutor.execute {
-            val batchId = UUID.randomUUID().toString().replace("-", "").take(12)
-            val isBt = transport.currentTransport == TransportKind.BLUETOOTH
-            val chunkSize = if (isBt) 16 * 1024 else 64 * 1024
-            var sentCount = 0
-            var lastSentName = ""
-
-            for ((idx, uri) in uris.withIndex()) {
-                val meta = resolveUriMetadata(uri)
-                val transferId = UUID.randomUUID().toString().replace("-", "").take(12)
-                updateActive(
-                    ActiveTransferInfo(transferId, "Phone → PC", meta.name, meta.size, 0L, "Sending")
-                )
-
-                try {
-                    // Copy to temp file briefly so we get exact size & SHA-256 even for virtual content URIs
-                    val tempSend = File(context.cacheDir, "send_tmp_$transferId")
-                    var actualSize = 0L
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    context.contentResolver.openInputStream(uri)?.use { inp ->
-                        FileOutputStream(tempSend).use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            var n: Int
-                            while (inp.read(buf).also { n = it } > 0) {
-                                out.write(buf, 0, n)
-                                digest.update(buf, 0, n)
-                                actualSize += n
-                            }
-                        }
-                    } ?: throw IllegalStateException("Cannot read selected file")
-
-                    val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
-                    val offer = JSONObject()
-                        .put("transferId", transferId)
-                        .put("batchId", batchId)
-                        .put("batchIndex", idx)
-                        .put("batchTotal", uris.size)
-                        .put("fileName", meta.name)
-                        .put("mimeType", meta.mime)
-                        .put("fileSize", actualSize)
-                        .put("sha256", shaHex)
-                        .put("action", action)
-                        .put("persistence", persistence)
-                        .put("originDeviceId", prefs.deviceId)
-
-                    if (!transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_OFFER, offer, transport.nextSequence()))) {
-                        tempSend.delete()
-                        removeActive(transferId)
-                        onComplete(false, "Failed sending ${meta.name} (connection lost)")
-                        return@execute
-                    }
-
-                    val buf = ByteArray(chunkSize)
-                    var offset = 0L
-                    FileInputStream(tempSend).use { fis ->
-                        var n: Int
-                        while (fis.read(buf).also { n = it } > 0) {
-                            val encoded = BinaryChunkCodec.encodeFileChunk(transferId, offset, buf, n)
-                            val pkt = BmicPacket(
-                                type = ProtocolConstants.TYPE_FILE_CHUNK,
-                                seq = transport.nextSequence(),
-                                payload = encoded
-                            )
-                            if (!transport.sendFilePacket(pkt)) {
-                                sendAbortBestEffort(transferId, batchId, "Transfer interrupted")
-                                tempSend.delete()
-                                removeActive(transferId)
-                                onComplete(false, "Interrupted sending ${meta.name}")
-                                return@execute
-                            }
-                            offset += n
-                            updateActive(ActiveTransferInfo(transferId, "Phone → PC", meta.name, actualSize, offset, "Sending"))
-                        }
-                    }
-                    tempSend.delete()
-
-                    val comp = JSONObject()
-                        .put("transferId", transferId)
-                        .put("batchId", batchId)
-                        .put("sha256", shaHex)
-                        .put("ok", true)
-                    if (!transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))) {
-                        removeActive(transferId)
-                        onComplete(false, "Connection dropped while finalizing ${meta.name}")
-                        return@execute
-                    }
-                    updateActive(ActiveTransferInfo(transferId, "Phone → PC", meta.name, actualSize, actualSize, "Delivered"))
-                    lastSentName = meta.name
-                    sentCount++
-                } catch (t: Throwable) {
-                    Log.w("BrokenPhone", "Send URI failed: ${t.message}")
-                    sendAbortBestEffort(transferId, batchId, t.message ?: "Send failed")
-                    removeActive(transferId)
-                    onComplete(false, "Error sending ${meta.name}: ${t.message}")
-                    return@execute
-                } finally {
-                    val tid = transferId
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeActive(tid) }, 3500L)
+            var anyOk = false
+            var lastMsg = "Send failed"
+            var okTargets = 0
+            for (tid in targetIds) {
+                val (ok, msg) = sendUrisToSingleTargetBlocking(uris, tid, action, persistence)
+                if (ok) {
+                    anyOk = true
+                    okTargets++
                 }
+                lastMsg = msg
             }
-
-            val summary = if (sentCount == 1) {
-                "Sent $lastSentName to PC ✓"
-            } else {
-                "Sent $sentCount files to PC ✓"
+            val finalMsg = if (targetIds.size > 1 && anyOk) {
+                "Sent ${uris.size} file(s) to $okTargets/${targetIds.size} devices ✓"
+            } else lastMsg
+            if (anyOk && targetIds.size > 1) {
+                ToastHelper.showSyncToast(context, prefs, finalMsg)
             }
-            if (sentCount > 0) {
-                ToastHelper.showSyncToast(context, prefs, summary)
-            }
-            onComplete(sentCount > 0, summary)
+            onComplete(anyOk, finalMsg)
         }
     }
 
-    fun handleIncomingPacket(pkt: BmicPacket) {
-        if (!prefs.masterEnabled || !prefs.filesEnabled) return
+    private fun sendUrisToSingleTargetBlocking(
+        uris: List<Uri>,
+        targetId: String,
+        action: String,
+        persistence: String
+    ): Pair<Boolean, String> {
+        val toPc = targetId == "PC"
+        val targetLabel = if (toPc) transport.pcName.ifBlank { "PC" } else peerMesh.getPeerName(targetId)
+        val batchId = UUID.randomUUID().toString().replace("-", "").take(12)
+        val isBt = if (toPc) transport.currentTransport == TransportKind.BLUETOOTH else peerMesh.getPeerTransport(targetId) == "BT"
+        val chunkSize = if (isBt) 16 * 1024 else 64 * 1024
+        val effectiveAction = if (toPc) action else ProtocolConstants.ACTION_PHONE_ASK
+        var sentCount = 0
+        var lastSentName = ""
+
+        fun sendPkt(pkt: BmicPacket): Boolean =
+            if (toPc) transport.sendFilePacket(pkt) else peerMesh.sendToPeer(targetId, pkt)
+
+        fun nextSeq(): Int =
+            if (toPc) transport.nextSequence() else peerMesh.nextSequence()
+
+        for ((idx, uri) in uris.withIndex()) {
+            val meta = resolveUriMetadata(uri)
+            val transferId = UUID.randomUUID().toString().replace("-", "").take(12)
+            updateActive(
+                ActiveTransferInfo(transferId, "Here → $targetLabel", meta.name, meta.size, 0L, "Sending")
+            )
+
+            try {
+                val tempSend = File(context.cacheDir, "send_tmp_$transferId")
+                var actualSize = 0L
+                val digest = MessageDigest.getInstance("SHA-256")
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    FileOutputStream(tempSend).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var n: Int
+                        while (inp.read(buf).also { n = it } > 0) {
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            actualSize += n
+                        }
+                    }
+                } ?: throw IllegalStateException("Cannot read selected file")
+
+                val shaHex = digest.digest().joinToString("") { "%02x".format(it) }
+                val offer = JSONObject()
+                    .put("transferId", transferId)
+                    .put("batchId", batchId)
+                    .put("batchIndex", idx)
+                    .put("batchTotal", uris.size)
+                    .put("fileName", meta.name)
+                    .put("mimeType", meta.mime)
+                    .put("fileSize", actualSize)
+                    .put("sha256", shaHex)
+                    .put("action", effectiveAction)
+                    .put("persistence", persistence)
+                    .put("originDeviceId", prefs.deviceId)
+                    .put("originDeviceName", prefs.deviceName)
+                    .put("targetDeviceId", targetId)
+
+                if (!sendPkt(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_OFFER, offer, nextSeq()))) {
+                    tempSend.delete()
+                    removeActive(transferId)
+                    return false to "Failed sending ${meta.name} to $targetLabel (connection lost)"
+                }
+
+                val buf = ByteArray(chunkSize)
+                var offset = 0L
+                FileInputStream(tempSend).use { fis ->
+                    var n: Int
+                    while (fis.read(buf).also { n = it } > 0) {
+                        val encoded = BinaryChunkCodec.encodeFileChunk(transferId, offset, buf, n)
+                        val pkt = BmicPacket(
+                            type = ProtocolConstants.TYPE_FILE_CHUNK,
+                            seq = nextSeq(),
+                            payload = encoded
+                        )
+                        if (!sendPkt(pkt)) {
+                            sendAbortBestEffort(transferId, batchId, "Transfer interrupted", targetId)
+                            tempSend.delete()
+                            removeActive(transferId)
+                            return false to "Interrupted sending ${meta.name} to $targetLabel"
+                        }
+                        offset += n
+                        updateActive(ActiveTransferInfo(transferId, "Here → $targetLabel", meta.name, actualSize, offset, "Sending"))
+                    }
+                }
+                tempSend.delete()
+
+                val comp = JSONObject()
+                    .put("transferId", transferId)
+                    .put("batchId", batchId)
+                    .put("sha256", shaHex)
+                    .put("ok", true)
+                if (!sendPkt(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, nextSeq()))) {
+                    removeActive(transferId)
+                    return false to "Connection dropped while finalizing ${meta.name}"
+                }
+                updateActive(ActiveTransferInfo(transferId, "Here → $targetLabel", meta.name, actualSize, actualSize, "Delivered"))
+                lastSentName = meta.name
+                sentCount++
+            } catch (t: Throwable) {
+                Log.w("BrokenPhone", "Send URI failed: ${t.message}")
+                sendAbortBestEffort(transferId, batchId, t.message ?: "Send failed", targetId)
+                removeActive(transferId)
+                return false to "Error sending ${meta.name}: ${t.message}"
+            } finally {
+                val tid = transferId
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ removeActive(tid) }, 3500L)
+            }
+        }
+
+        val summary = if (sentCount == 1) {
+            "Sent $lastSentName to $targetLabel ✓"
+        } else {
+            "Sent $sentCount files to $targetLabel ✓"
+        }
+        if (sentCount > 0) {
+            ToastHelper.showSyncToast(context, prefs, summary)
+        }
+        return (sentCount > 0) to summary
+    }
+
+    fun handleIncomingPacket(
+        pkt: BmicPacket,
+        senderDeviceId: String = "PC",
+        senderLabel: String = "PC"
+    ) {
+        if (!prefs.masterEnabled) return
 
         when (pkt.type) {
             ProtocolConstants.TYPE_FILE_OFFER -> {
@@ -300,6 +386,11 @@ class FileTransferManager(
                 val transferId = j.optString("transferId", "")
                 val rawName = j.optString("fileName", "file")
                 if (transferId.isBlank()) return
+                if (!prefs.recvFiles) {
+                    sendAck(transferId, "CANCELLED", "Receive Files is turned off on ${prefs.deviceName}", senderDeviceId)
+                    return
+                }
+                val fromName = j.optString("originDeviceName", "").ifBlank { senderLabel.ifBlank { "Device" } }
                 pruneStaleIncomingSessions()
 
                 try {
@@ -315,12 +406,14 @@ class FileTransferManager(
                         fileSize = j.optLong("fileSize", 0L),
                         expectedSha256 = j.optString("sha256", ""),
                         stagedFile = dest,
-                        raf = raf
+                        raf = raf,
+                        senderDeviceId = senderDeviceId,
+                        senderName = fromName
                     )
                     inFlight[transferId] = sess
-                    updateActive(ActiveTransferInfo(transferId, "PC → Phone", safeName, sess.fileSize, 0L, "Receiving"))
+                    updateActive(ActiveTransferInfo(transferId, "$fromName → Here", safeName, sess.fileSize, 0L, "Receiving"))
                 } catch (t: Throwable) {
-                    sendAck(transferId, "ERROR", t.message ?: "Offer failed")
+                    sendAck(transferId, "ERROR", t.message ?: "Offer failed", senderDeviceId)
                 }
             }
 
@@ -336,9 +429,9 @@ class FileTransferManager(
                         sess.bytesWritten += decoded.data.size
                         sess.lastActivityMs = System.currentTimeMillis()
                     }
-                    updateActive(ActiveTransferInfo(sess.transferId, "PC → Phone", sess.fileName, sess.fileSize, sess.bytesWritten, "Receiving"))
+                    updateActive(ActiveTransferInfo(sess.transferId, "${sess.senderName} → Here", sess.fileName, sess.fileSize, sess.bytesWritten, "Receiving"))
                 } catch (t: Throwable) {
-                    sendAck(sess.transferId, "ERROR", t.message ?: "Chunk write failed")
+                    sendAck(sess.transferId, "ERROR", t.message ?: "Chunk write failed", sess.senderDeviceId)
                 }
             }
 
@@ -360,7 +453,7 @@ class FileTransferManager(
                         if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                             sess.stagedFile.parentFile?.deleteRecursively()
                             removeActive(transferId)
-                            sendAck(transferId, "ERROR", "Checksum mismatch")
+                            sendAck(transferId, "ERROR", "Checksum mismatch", sess.senderDeviceId)
                             return
                         }
                     }
@@ -372,17 +465,19 @@ class FileTransferManager(
                         mimeType = sess.mimeType,
                         fileSize = sess.stagedFile.length(),
                         stagedPath = sess.stagedFile.absolutePath,
-                        receivedAtMs = System.currentTimeMillis()
+                        receivedAtMs = System.currentTimeMillis(),
+                        senderDeviceId = sess.senderDeviceId,
+                        senderName = sess.senderName
                     )
                     addPendingItem(pending)
                     removeActive(transferId)
-                    sendAck(transferId, "DELIVERED", "Ready in phone staging")
-                    ToastHelper.showSyncToast(context, prefs, "Received ${pending.fileName} from PC ✓")
+                    sendAck(transferId, "DELIVERED", "Ready in staging", sess.senderDeviceId)
+                    ToastHelper.showSyncToast(context, prefs, "Received ${pending.fileName} from ${sess.senderName} ✓")
                     notifyAndPromptIncoming(pending)
                 } catch (t: Throwable) {
                     runCatching { sess.raf.close() }
                     removeActive(transferId)
-                    sendAck(transferId, "ERROR", t.message ?: "Finalize failed")
+                    sendAck(transferId, "ERROR", t.message ?: "Finalize failed", sess.senderDeviceId)
                 }
             }
 
@@ -392,9 +487,9 @@ class FileTransferManager(
                 val status = j.optString("status", "Delivered")
                 val cur = activeMap[tid] ?: return
                 updateActive(cur.copy(status = status))
-                if (status.equals("ERROR", ignoreCase = true)) {
-                    val detail = j.optString("detail", "Transfer failed on PC")
-                    ToastHelper.showSyncToast(context, prefs, "PC error: $detail", force = true)
+                if (status.equals("ERROR", ignoreCase = true) || status.equals("CANCELLED", ignoreCase = true)) {
+                    val detail = j.optString("detail", "Transfer rejected on $senderLabel")
+                    ToastHelper.showSyncToast(context, prefs, "$senderLabel: $detail", force = true)
                 }
             }
         }
@@ -429,7 +524,7 @@ class FileTransferManager(
                 MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(item.mimeType), null)
                 removePendingAndDeleteStaged(transferId)
                 cancelNotification(transferId)
-                sendAck(transferId, "SAVED", "Saved to $cleanRel")
+                sendAck(transferId, "SAVED", "Saved to $cleanRel", item.senderDeviceId)
                 return true to "Saved to $cleanRel/${dest.name}"
             } catch (t: Throwable) {
                 Log.w("BrokenPhone", "Direct save failed, falling back to MediaStore: ${t.message}")
@@ -467,7 +562,7 @@ class FileTransferManager(
             }
             removePendingAndDeleteStaged(transferId)
             cancelNotification(transferId)
-            sendAck(transferId, "SAVED", "Saved to $safeRel")
+            sendAck(transferId, "SAVED", "Saved to $safeRel", item.senderDeviceId)
             true to "Saved to $safeRel"
         } catch (t: Throwable) {
             false to "Save failed: ${t.message}"
@@ -490,7 +585,7 @@ class FileTransferManager(
             }
             removePendingAndDeleteStaged(transferId)
             cancelNotification(transferId)
-            sendAck(transferId, "SAVED", "Saved to chosen folder")
+            sendAck(transferId, "SAVED", "Saved to chosen folder", item.senderDeviceId)
             true to "Saved ${item.fileName} to chosen folder"
         } catch (t: Throwable) {
             false to "Folder save failed: ${t.message}"
@@ -694,7 +789,7 @@ class FileTransferManager(
 
         val notif = NotificationCompat.Builder(context, CHANNEL_INCOMING_FILES)
             .setSmallIcon(R.drawable.ic_stat_brokenphone)
-            .setContentTitle("From PC · ${item.fileName}")
+            .setContentTitle("From ${item.senderName} · ${item.fileName}")
             .setContentText("${formatBytes(item.fileSize)} · Waiting cleanly (not in Downloads)")
             .setContentIntent(openSheetPi)
             .setAutoCancel(true)
@@ -758,6 +853,8 @@ class FileTransferManager(
                         .put("fileSize", p.fileSize)
                         .put("stagedPath", p.stagedPath)
                         .put("receivedAtMs", p.receivedAtMs)
+                        .put("senderDeviceId", p.senderDeviceId)
+                        .put("senderName", p.senderName)
                 )
             }
             manifestFile.writeText(arr.toString())
@@ -781,7 +878,9 @@ class FileTransferManager(
                             mimeType = o.optString("mimeType", "application/octet-stream"),
                             fileSize = o.optLong("fileSize", 0L),
                             stagedPath = path,
-                            receivedAtMs = o.optLong("receivedAtMs", System.currentTimeMillis())
+                            receivedAtMs = o.optLong("receivedAtMs", System.currentTimeMillis()),
+                            senderDeviceId = o.optString("senderDeviceId", "PC").ifBlank { "PC" },
+                            senderName = o.optString("senderName", "PC").ifBlank { "PC" }
                         )
                     )
                 }
@@ -811,23 +910,31 @@ class FileTransferManager(
         }
     }
 
-    private fun sendAbortBestEffort(transferId: String, batchId: String, reason: String) {
+    private fun sendAbortBestEffort(transferId: String, batchId: String, reason: String, targetId: String = "PC") {
         try {
             val comp = JSONObject()
                 .put("transferId", transferId)
                 .put("batchId", batchId)
                 .put("ok", false)
                 .put("error", reason)
-            transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))
+            if (targetId == "PC") {
+                transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, transport.nextSequence()))
+            } else {
+                peerMesh.sendToPeer(targetId, BmicPacket.createJson(ProtocolConstants.TYPE_FILE_COMPLETE, comp, peerMesh.nextSequence()))
+            }
         } catch (_: Throwable) {}
     }
 
-    private fun sendAck(transferId: String, status: String, detail: String) {
+    private fun sendAck(transferId: String, status: String, detail: String, targetId: String = "PC") {
         val j = JSONObject()
             .put("transferId", transferId)
             .put("status", status)
             .put("detail", detail)
-        transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_ACK, j, transport.nextSequence()))
+        if (targetId == "PC") {
+            transport.sendFilePacket(BmicPacket.createJson(ProtocolConstants.TYPE_FILE_ACK, j, transport.nextSequence()))
+        } else {
+            peerMesh.sendToPeer(targetId, BmicPacket.createJson(ProtocolConstants.TYPE_FILE_ACK, j, peerMesh.nextSequence()))
+        }
     }
 
     private data class UriMeta(val name: String, val mime: String, val size: Long)

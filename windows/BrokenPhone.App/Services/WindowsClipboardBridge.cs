@@ -36,6 +36,7 @@ public sealed class WindowsClipboardBridge : IDisposable
     private long _pendingRemoteImageStartTick;
     private long _remoteWriteGen;
     private long _lastBlockerAlertTick;
+    private uint _lastAppliedClipboardSeq;
     private volatile bool _suppressLocalEvent;
 
     public event Action<string>? RemoteClipApplied;
@@ -103,7 +104,13 @@ public sealed class WindowsClipboardBridge : IDisposable
     {
         if (msg == NativeMethods.WM_CLIPBOARDUPDATE)
         {
-            if (!_suppressLocalEvent && _orchestrator.MasterEnabled && _orchestrator.Config.ClipboardEnabled)
+            // Exact Win32 sequence-number match: guarantees our own remote write NEVER re-triggers local send,
+            // even if WM_CLIPBOARDUPDATE arrives seconds late or clipboard content is re-encoded!
+            uint currentSeq = NativeMethods.GetClipboardSequenceNumber();
+            if (currentSeq != 0 && currentSeq == _lastAppliedClipboardSeq)
+                return IntPtr.Zero;
+
+            if (!_suppressLocalEvent && _orchestrator.MasterEnabled && _orchestrator.Config.SendClipboard)
             {
                 _localChangeTimer?.Stop();
                 _localChangeTimer?.Start();
@@ -114,7 +121,10 @@ public sealed class WindowsClipboardBridge : IDisposable
 
     private void HandleLocalClipboardChanged()
     {
-        if (_suppressLocalEvent || !_orchestrator.MasterEnabled || !_orchestrator.Config.ClipboardEnabled)
+        if (_suppressLocalEvent || !_orchestrator.MasterEnabled || !_orchestrator.Config.SendClipboard)
+            return;
+        uint currentSeq = NativeMethods.GetClipboardSequenceNumber();
+        if (currentSeq != 0 && currentSeq == _lastAppliedClipboardSeq)
             return;
 
         try
@@ -264,7 +274,10 @@ public sealed class WindowsClipboardBridge : IDisposable
             for (int i = 0; i < 5; i++)
             {
                 if (NativeMethods.TrySetClipboardTextNative(IntPtr.Zero, text))
+                {
+                    _lastAppliedClipboardSeq = NativeMethods.GetClipboardSequenceNumber();
                     return true;
+                }
                 if (i < 4) Thread.Sleep(5);
             }
             return false;
@@ -307,7 +320,11 @@ public sealed class WindowsClipboardBridge : IDisposable
                     System.Windows.Clipboard.SetText(text);
                     return true;
                 });
-                if (ok) RemoteClipApplied?.Invoke("Synced text from phone");
+                if (ok)
+                {
+                    _lastAppliedClipboardSeq = NativeMethods.GetClipboardSequenceNumber();
+                    RemoteClipApplied?.Invoke("Synced text from phone");
+                }
             }
             finally
             {
@@ -385,6 +402,7 @@ public sealed class WindowsClipboardBridge : IDisposable
                 try
                 {
                     System.Windows.Clipboard.SetDataObject(dataObj, true);
+                    _lastAppliedClipboardSeq = NativeMethods.GetClipboardSequenceNumber();
                     return true;
                 }
                 catch

@@ -4,9 +4,9 @@
 
 # BrokenPhone
 
-### All-in-One Wireless Android ↔ Windows Continuity Bridge
+### Multi-Device Android ↔ Windows Continuity Mesh
 
-*On-demand 48 kHz wireless microphone, instant two-way clipboard sync (text, links &amp; images), and clutter-free hybrid file transfer — united over a rock-solid 4-tier transport mesh that never drops and never hijacks your Wi-Fi.*
+*On-demand 48 kHz wireless microphone, loop-proof multi-device clipboard sync (text, links &amp; images), multi-target clutter-free file transfer, directional per-device permissions, and 1-tap Instant Hotspot over offline Bluetooth RFCOMM — united over a rock-solid 4-tier transport mesh that never drops and never hijacks your Wi-Fi.*
 
 <p>
   <a href="https://github.com/likhonmain/BrokenPhone/releases/latest">
@@ -21,15 +21,15 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v2.0.3-0A84FF?style=flat-square" alt="Version v2.0.3" />
+  <img src="https://img.shields.io/badge/Version-v3.0.0-0A84FF?style=flat-square" alt="Version v3.0.0" />
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20(.NET%208)-0078D6?style=flat-square&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Android-10%20%E2%80%93%2016%20(Root%20%2B%20Non--Root)-30D158?style=flat-square&logo=android&logoColor=white" alt="Android 10-16" />
-  <img src="https://img.shields.io/badge/Tests-40%20%2F%2040%20Passing-22A847?style=flat-square" alt="40/40 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-46%20%2F%2046%20Passing-22A847?style=flat-square" alt="46/46 Tests Passing" />
   <img src="https://img.shields.io/badge/Audio-Opus%2048kHz%20%2B%20FEC-F9572A?style=flat-square" alt="Opus 48 kHz + FEC" />
 </p>
 
 <p>
-  <a href="https://github.com/likhonmain/BrokenPhone/releases/latest"><b>⬇️ Download Windows &amp; Android (v2.0.3)</b></a>
+  <a href="https://github.com/likhonmain/BrokenPhone/releases/latest"><b>⬇️ Download Windows &amp; Android (v3.0.0)</b></a>
   &nbsp;&bull;&nbsp;
   <a href="#-visual-tour"><b>🖼️ Screenshots</b></a>
   &nbsp;&bull;&nbsp;
@@ -58,17 +58,17 @@ Daily phone-to-PC workflows on Windows are fragmented across half-working apps:
 - **Microsoft Phone Link** locks you into one primary device (e.g., your Samsung tablet) and leaves your second phone stranded — forcing you to send files to yourself on Telegram.
 - **Standalone Mic Apps (WO Mic, AudioRelay)** keep your Android mic locked 24/7, breaking WhatsApp/Messenger voice notes and phone calls.
 
-**BrokenPhone** replaces all of them with one minimalist, open-source ecosystem built on top of [`BrokenMic`](https://github.com/likhonmain/BrokenMic)'s battle-tested 4-tier connectivity engine — uniting **Wireless Microphone**, **Two-Way Clipboard Sync**, and **Clutter-Free Hybrid File Transfer** with instant auto-reconnect and live two-way settings sync.
+**BrokenPhone** replaces all of them with one minimalist, open-source ecosystem built on top of [`BrokenMic`](https://github.com/likhonmain/BrokenMic)'s battle-tested 4-tier connectivity engine — uniting **Wireless Microphone**, **Multi-Device Clipboard Sync**, **Multi-Target Clutter-Free File Transfer**, **Directional Per-Device Permissions**, and **1-Tap Instant Hotspot** with instant auto-reconnect and live two-way sync.
 
-| Capability | **BrokenPhone v2.0.3** | Microsoft Phone Link | OEM Device Connect | Quick Share | AudioRelay / WO Mic |
+| Capability | **BrokenPhone v3.0.0** | Microsoft Phone Link | OEM Device Connect | Quick Share | AudioRelay / WO Mic |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **On-Demand Wireless Mic** *(phone mic closed when idle)* | **✅ WASAPI + Opus 48 kHz** | ❌ No | ❌ No | ❌ No | ⚠️ Always open |
 | **Android Mic Yield** *(calls / WhatsApp never break)* | **✅ Non-Root + LSPosed** | — | — | — | ❌ Often conflicts |
-| **Two-Way Clipboard** *(Text, Links &amp; Images)* | **✅ Live + LSPosed Bypass** | ⚠️ Samsung/select OEMs | ⚠️ Drops frequently | ❌ No | ❌ No |
-| **Phone → PC Drag-Ready Floating Drop Card + `Ctrl+Alt+V`** | **✅ Yes (Zero Explorer)** | ❌ Folder dump | ❌ Folder dump | ❌ Folder dump | ❌ No |
-| **PC → Phone Without Dumping Into `Downloads/`** | **✅ System-Wide Overlay** | ⚠️ Downloads dump | ⚠️ Flaky / drops | ⚠️ Downloads dump | ❌ No |
+| **Multi-Device Clipboard Relay** *(Text, Links &amp; Images)* | **✅ Loop-Proof 3+ Device Mesh** | ⚠️ Samsung/select OEMs | ⚠️ Drops frequently | ❌ No | ❌ No |
+| **Phone ↔ Tablet ↔ PC File Transfer** *(Floating Card + `Ctrl+Alt+V`)* | **✅ Target 1 Peer or All** | ❌ Folder dump | ❌ Folder dump | ❌ Folder dump | ❌ No |
+| **1-Tap Instant Hotspot via Offline Bluetooth** | **✅ PC + Android Tablet** | ⚠️ Samsung/Windows only | ❌ No | ❌ No | ❌ No |
+| **Per-Device Directional Send / Receive Toggles** | **✅ Independent per Device** | ❌ No | ❌ No | ❌ No | ❌ No |
 | **Works Over Mobile Data / 2nd Wi-Fi / Offline BT** | **✅ USB · Wi-Fi · Tailscale · BT** | ⚠️ Cloud / Wi-Fi | ❌ Same Wi-Fi / USB | ⚠️ Wi-Fi / BT flaky | ❌ LAN / USB only |
-| **Instant Auto-Reconnect + Screen-Off Wake** | **✅ Broadcast + BLE + WoWLAN** | ⚠️ Inconsistent | ❌ Manual reconnect | ❌ Manual discovery | ❌ Manual click |
 | **No Account / No Cloud / 100% Open Source** | **✅ MIT · Local / Direct** | ❌ Microsoft Account | ❌ Proprietary | ❌ Google / Closed | ❌ Paid / Closed |
 
 ---
@@ -98,20 +98,33 @@ Zero Explorer hunting on Windows and zero `Downloads/` spam on Android.
 
 ---
 
+## 🆕 What's New in v3.0.0
+
+- **Symmetric Multi-Device Mesh (`:48824` TCP / `:48825` UDP / Passive BT RFCOMM):** Link your Windows PC, primary phone, Android tablet, and secondary phones simultaneously with `MESH_DIRECTORY` (`PacketType 23`) discovery, Android-to-Android QR pairing, and offline Bluetooth Classic wake.
+- **Directional Per-Device Permissions (`PEER_CAPS`, `PacketType 20`):** Every device independently controls **Receive** and **Send** toggles for Microphone, Clipboard, Files, and Instant Hotspot — advertised read-only so one device never overwrites another. Capability-aware mic arbitration automatically skips devices with `Send Mic = OFF` (such as a tablet) and fails over cleanly.
+- **1-Tap Instant Hotspot over Offline Bluetooth (`HOTSPOT_CMD` / `HOTSPOT_STATUS`, `PacketType 21–22`):**
+  - *Host (Root / LSPosed Phone):* UID- and per-boot token-authenticated `system_server` bridge on `127.0.0.1:48898` invokes real `TetheringManager` + `WifiManager.getSoftApConfiguration()` even with the screen off (with `cmd tethering` root fallback and auto-off timer).
+  - *Windows Client (Zero UAC):* Triggers your paired phone over the active link or offline Bluetooth RFCOMM (`7b425048-4e00-4d45-5348-42524f4b454e`), then auto-joins Wi-Fi via native `wlanapi.dll` per-user profiles (WPA2/WPA3/Open XML-escaped).
+  - *Android Client (Unrooted Tablet / Secondary Phone):* Includes a 1-tap **Instant Hotspot Quick Settings tile**, saves credentials once with `ACTION_WIFI_ADD_NETWORKS` + `WifiNetworkSuggestion` (full system-wide internet, never restricted `WifiNetworkSpecifier`), and auto-joins or opens `ACTION_INTERNET_CONNECTIVITY` if Wi-Fi is off or on another network.
+- **Loop-Proof Triangle Clipboard Relay:** Propagates copies across 3+ connected devices using `clipId`, `originDeviceId`, `hopCount`, `seenBy`, and CRLF/LF canonical SHA-256 hashing so delayed bounces never duplicate or loop.
+- **Multi-Target File Transfer:** Pick a destination (**PC**, **specific mesh peer**, or **All Devices**) from Windows or Android's Share Sheet while honoring each receiver's `RecvFiles` switch.
+
+---
+
 ## ✨ Core Features
 
-### 1. 🔌 4-Tier Zero-Conflict Connectivity Engine
-BrokenPhone **never** creates a phone hotspot and **never** disconnects your laptop from Wi-Fi. It continuously probes and seamlessly switches across four transports in priority order:
+### 1. 🔌 4-Tier Zero-Conflict Connectivity Engine &amp; Multi-Device Mesh
+BrokenPhone **never** creates a rogue hotspot behind your back and **never** disconnects your laptop from Wi-Fi unless you explicitly trigger **Instant Hotspot**. It continuously probes and seamlessly switches across four transports in priority order:
 
 | Priority | Transport | When It Activates Automatically |
 | :---: | :--- | :--- |
 | **1** | **🔌 USB (`adb reverse`)** | Phone plugged into your PC via USB (auto-bridged on ports `48821` + `48823`) |
-| **2** | **📶 LAN Wi-Fi (UDP + TCP)** | Same local network — discovered automatically via UDP broadcast (`48819`), `/24` sweep, BLE beacon, and TCP/UDP Wake-on-Packet (`48822`) |
+| **2** | **📶 LAN Wi-Fi (UDP + TCP)** | Same local network — discovered automatically via UDP broadcast (`48819` PC / `48825` mesh), `/24` sweep, BLE beacon, and TCP/UDP Wake-on-Packet (`48822`) |
 | **3** | **🌐 Tailscale Mesh** | Mobile data, second Wi-Fi, or away from your desk — live two-way **Tailscale ON/OFF** toggle in `Core` and Quick Settings |
-| **4** | **🔵 Bluetooth Classic RFCOMM** | Completely offline fallback when both Wi-Fi and mobile data are unavailable (zero HFP audio degradation!) |
+| **4** | **🔵 Bluetooth Classic RFCOMM** | Completely offline fallback when both Wi-Fi and mobile data are unavailable (passive Android server UUID wakes sleeping hosts for Instant Hotspot &amp; mesh!) |
 
-- **Built-In Offline QR Pairing:** Scan the Windows QR code directly inside Android using the bundled CameraX + ZXing scanner (zero Google Play Services needed) — or copy/paste Pairing JSON.
-- **Live Two-Way Sync (`PacketType 10 / 11 / 19`):** Toggling any module (`Mic`, `Clipboard`, `Files`), changing Clipboard/Mic/Tailscale/File settings, or switching Themes/Fonts/Accents updates the other device live with monotonic revision conflict resolution.
+- **Built-In Offline QR Pairing:** Scan the Windows or Android peer QR code directly inside BrokenPhone using the bundled CameraX + ZXing scanner (zero Google Play Services needed) — or pair via already-bonded Bluetooth devices / Pairing JSON.
+- **Live Two-Way Sync + Directional Caps (`PacketType 10 / 11 / 19 / 20`):** Global preferences/themes sync with monotonic revision conflict resolution, while per-device Send/Receive capability toggles stay strictly local and are advertised read-only across the mesh.
 
 ---
 
@@ -168,17 +181,18 @@ On Android, files receive immediately into private staging even while locked (gi
 
 ## ⚖️ What's Included vs. What's Not
 
-Transparency matters. Here is the exact scope of **BrokenPhone v2.0.3**:
+Transparency matters. Here is the exact scope of **BrokenPhone v3.0.0**:
 
 | ✅ Included &amp; Working Today | ❌ Intentionally Not Included / Current Limitations |
 | :--- | :--- |
-| 4-tier direct mesh (**USB ADB · LAN Wi-Fi · Tailscale · BT RFCOMM**) + BLE &amp; WoWLAN wake | **No cloud relay or user accounts** — works strictly over direct local network, Tailscale mesh, USB, or Bluetooth |
-| Full **On-Demand 48 kHz Opus / PCM16 Wireless Mic** + DSP + Multi-phone primary/switch + Pre-emptive Yield | **No screen mirroring / remote Android app streaming** *(use `scrcpy` if you need screen control)* |
-| **Two-Way Clipboard Sync** for text, URLs &amp; images + LSPosed Android 10–16 background read bypass | **No SMS, phone-call dialer, or Android notification mirroring** *(focused strictly on Mic, Clipboard &amp; Files)* |
-| **Hybrid Bidirectional File Transfer** with Floating Drop Card, `Ctrl+Alt+V` Smart Paste, Win11 ShellExt, Quick-Drop Dock &amp; Android System-Wide Overlay | **Windows + Android only** — no macOS, Linux, or iOS clients yet |
+| 4-tier direct mesh (**USB ADB · LAN Wi-Fi · Tailscale · BT RFCOMM**) + Android P2P mesh (`:48824/:48825`) + BLE &amp; WoWLAN wake | **No cloud relay or user accounts** — works strictly over direct local network, Tailscale mesh, USB, or Bluetooth |
+| **Directional per-device Send/Receive controls** + capability-aware multi-device mic arbitration | **No screen mirroring / remote Android app streaming** *(use `scrcpy` if you need screen control)* |
+| **1-Tap Instant Hotspot** *(Windows zero-UAC `wlanapi.dll` + unrooted Android Quick Settings client + Root/LSPosed host bridge)* | **Hotspot hosting** requires **LSPosed (recommended) or Root** on the host Android phone *(client auto-join works unrooted on Windows &amp; Android)* |
+| **Loop-proof multi-device Clipboard Sync** for text, URLs &amp; images + CRLF/LF canonical dedup + LSPosed background read bypass | **No SMS, phone-call dialer, or Android notification mirroring** *(focused strictly on Mic, Clipboard, Files &amp; Hotspot)* |
+| **Multi-target Hybrid File Transfer** (PC, single peer, or All Devices) + Floating Drop Card, `Ctrl+Alt+V` Smart Paste, Win11 ShellExt, Quick-Drop Dock &amp; Android Overlay | **Windows + Android only** — no macOS, Linux, or iOS clients yet |
 | **Android 10–16 Root + Non-Root** support + 1-Tap KernelSU Next / OxygenOS optimizer + Offline QR scanner | **No folder-hierarchy zip/tree sync** — dragging a Windows folder expands and transfers its contained files; Android Share sends files only |
-| **Standard Windows Installers** (Inno Setup `.exe`, WiX `.msi`) + **Self-Contained Portable `.zip`** (`./Data` mode) | **No transport-layer TLS on raw LAN/BT sockets** — relies on trusted LAN/USB/BT pairing or Tailscale's WireGuard encryption |
-| **40 Automated Unit &amp; Integration Tests** covering protocol, audio, DSP, arbitration, config persistence, dual-lane clipboard, file-lane self-heal &amp; two-way sync | **Platform OS prerequisites:** Virtual mic requires free one-time **VB-CABLE**; Android background clipboard auto-read needs **LSPosed/root** (non-root uses 1-tap `Sync Clip`); Win11 top-level right-click menu needs Developer Mode or 1-click local cert trust (classic `SendTo`, Edge Dock &amp; hotkeys work with zero UAC) |
+| **Unified Windows Installers** (Inno Setup `.exe`, WiX `.msi` on `C:\Program Files\BrokenPhone`) + **Portable `.zip`** (`./Data` mode) | **No transport-layer TLS on raw LAN/BT sockets** — relies on trusted LAN/USB/BT pairing or Tailscale's WireGuard encryption |
+| **46 Automated Unit &amp; Integration Tests** covering protocol, audio, DSP, arbitration, mesh relay, directional caps, Instant Hotspot XML &amp; config persistence | **Platform OS prerequisites:** Virtual mic requires free one-time **VB-CABLE**; Android background clipboard auto-read needs **LSPosed/root** (non-root uses 1-tap `Sync Clip`); Win11 top-level right-click menu needs Developer Mode or 1-click local cert trust (classic `SendTo`, Edge Dock &amp; hotkeys work with zero UAC) |
 
 ---
 
@@ -187,26 +201,29 @@ Transparency matters. Here is the exact scope of **BrokenPhone v2.0.3**:
 ```mermaid
 flowchart LR
     subgraph Android["📱 Android 10–16 (Single APK · Compose + Embedded LSPosed)"]
-        UI["Apple-HIG Compose UI<br/>Core · Mic · Clip · Files · Settings<br/>+ Offline CameraX/ZXing QR Scanner"]
+        UI["Apple-HIG Compose UI<br/>Core · Mic · Clip · Files · Settings<br/>+ Offline CameraX/ZXing QR + Hotspot Tile"]
         MIC["MicCaptureEngine<br/>AudioRecord 48kHz → Opus/PCM16<br/>(Closed when PC Idle)"]
-        CLIP_A["ClipboardSyncManager<br/>ClipboardManager + FileProvider Cache"]
-        FILE_A["FileTransferManager<br/>Bento Share + TYPE_APPLICATION_OVERLAY"]
-        HOOK["BrokenPhoneHook (LSPosed)<br/>AppOps Yield · ActiveServices FGS<br/>Hans Anti-Freeze · ClipboardService"]
-        TM["4-Tier TransportManager<br/>USB · Wi-Fi · Tailscale · BT RFCOMM"]
+        CLIP_A["ClipboardSyncManager<br/>Loop-Proof Relay + FileProvider Cache"]
+        FILE_A["FileTransferManager<br/>Multi-Target Bento Share + Overlay"]
+        HS_A["HotspotHost / Client Controllers<br/>TetheringManager + WifiNetworkSuggestion"]
+        HOOK["BrokenPhoneHook (LSPosed)<br/>AppOps Yield · ActiveServices FGS<br/>Hans Anti-Freeze · Clipboard · Hotspot"]
+        TM["TransportManager + PeerMeshManager<br/>USB · Wi-Fi · Tailscale · BT · :48824/:48825"]
 
         MIC --> TM
         CLIP_A <--> TM
         FILE_A <--> TM
+        HS_A <--> TM
         HOOK -.->|127.0.0.1:48899| MIC
+        HOOK -.->|127.0.0.1:48898| HS_A
         HOOK -.->|Bg Read Exemption| CLIP_A
         UI <--> TM
     end
 
     subgraph Windows["💻 Windows 10 / 11 (.NET 8 WPF + C++ COM ShellExt)"]
-        ORCH["TransportOrchestrator<br/>UDP :48820 · Data TCP :48821<br/>File TCP :48823 · Wake :48822 · BT/BLE"]
+        ORCH["TransportOrchestrator + WindowsHotspotClient<br/>UDP :48820 · Data :48821 · File :48823<br/>Wake :48822 · BT/BLE · wlanapi.dll"]
         AUD["AudioPipeline + DSP<br/>Jitter Buffer · Opus FEC · Gain/HPF/Gate/RNNoise<br/>→ WASAPI Virtual Mic ('Broken Mic')"]
-        CLIP_W["ClipboardSyncEngine + Bridge<br/>AddClipboardFormatListener + SHA-256 Guard"]
-        FILE_W["FileTransferEngine + Overlays<br/>FloatingDropCard · EdgeDropPortal<br/>SmartPaste (Ctrl+Alt+V)"]
+        CLIP_W["ClipboardSyncEngine + Bridge<br/>Loop-Proof Hub Relay + SHA-256 Guard"]
+        FILE_W["FileTransferEngine + Overlays<br/>Multi-Target · Drop Card · EdgeDock<br/>SmartPaste (Ctrl+Alt+V)"]
         SHELL["BrokenPhone.ShellExt.dll (C++ COM)<br/>Win11 Top-Level Menu + SendTo + Named Pipe"]
 
         ORCH --> AUD
@@ -215,7 +232,7 @@ flowchart LR
         SHELL -->|BrokenPhone_SendIpc_Pipe_v1| FILE_W
     end
 
-    TM <==>|"BPHN v1 Binary Protocol (19 Packet Types)<br/>Media UDP :48820 · Control/Clip TCP :48821 · Bulk File TCP :48823"| ORCH
+    TM <==>|"BPHN v1 Binary Protocol (23 Packet Types)<br/>Media UDP :48820 · Control/Clip TCP :48821 · File TCP :48823 · Mesh :48824"| ORCH
 ```
 
 > 📖 For full wire-format tables see [`protocol/PROTOCOL.md`](protocol/PROTOCOL.md).  
@@ -226,7 +243,7 @@ flowchart LR
 ## 🚀 2-Minute Quick Start
 
 ### Step 1 — Windows PC
-1. Download from the [**Latest Release (v2.0.3)**](https://github.com/likhonmain/BrokenPhone/releases/latest):
+1. Download from the [**Latest Release (v3.0.0)**](https://github.com/likhonmain/BrokenPhone/releases/latest):
    - **`BrokenPhone-Windows-x64-Setup.exe`** *(Recommended)* — Native Inno Setup wizard installing to the canonical `C:\Program Files\BrokenPhone` path (matching `.msi`), automatically migrating legacy installs, refreshing Start Menu + Desktop + Taskbar pinned + `SendTo` shortcuts &amp; Firewall rules, and launching unelevated; no .NET download needed.
    - **`BrokenPhone-Windows-x64.msi`** — Standard per-machine Windows Installer package (`C:\Program Files\BrokenPhone`, same canonical path as `.exe`) with pre-validate stop, cross-installer migration, shortcut &amp; Firewall repair, Finish-screen launch, and `msiexec` support.
    - **`BrokenPhone-Windows-x64-Portable.zip`** — Zero-install, zero-signing self-contained portable edition (`portable.mode` keeps config &amp; staging inside `./Data`).
@@ -234,14 +251,15 @@ flowchart LR
 3. *(For Wireless Mic)* Under **Microphone**, install **VB-CABLE** once (1-click) and click **Rename** to set it to **`Broken Mic`**, then select **`Broken Mic`** as your default Windows **Input** device *(keep your normal speakers/headphones as Output)*.
 4. *(Optional — Win11 Top-Level Right-Click)* Under **Files**, click **Enable** next to **Windows 11 Top-Level Menu** once to register the native COM `IExplorerCommand` menu item.
 
-### Step 2 — Android Phone
-1. Download and install **`BrokenPhone-Android-v2.0.3.apk`** from the [**Latest Release**](https://github.com/likhonmain/BrokenPhone/releases/latest).
-2. Open **BrokenPhone → Core**, tap **Workstation / Scan QR**, and scan the QR code shown on your PC.
+### Step 2 — Android Phone(s) &amp; Tablet
+1. Download and install **`BrokenPhone-Android-v3.0.0.apk`** from the [**Latest Release**](https://github.com/likhonmain/BrokenPhone/releases/latest).
+2. Open **BrokenPhone → Core**, tap **Scan QR**, and scan the QR code shown on your PC (or another Android device's **Mesh QR** to link phone ↔ tablet directly).
 3. Grant **Display over other apps** so PC → Phone files pop up over any foreground app (instead of only inside BrokenPhone).
-4. **Root / KernelSU Next + Vector/LSPosed users *(Recommended Power Mode)*:**
+4. **Root / KernelSU Next + Vector/LSPosed users *(Recommended Host Power Mode)*:**
    - Enable **BrokenPhone** in LSPosed/Vector with scope **`System Framework` (`android`)** and reboot once.
-   - Open **Settings → Apply 1-Tap KernelSU Optimizations** (auto-whitelists Doze/OxygenOS freezer and grants Audio, Overlay, Clipboard, All-Files &amp; APK install AppOps).
-5. Flip the **Master Switch** ON — your phone and PC now stay seamlessly linked!
+   - Open **Settings → Apply 1-Tap KernelSU Optimizations** (auto-whitelists Doze/OxygenOS freezer and grants Audio, Overlay, Clipboard, All-Files &amp; APK install AppOps), and enable **Share Hotspot (Send)** if you want remote 1-tap hotspot wake from your PC or tablet.
+5. *(Optional — Tablet / Secondary Phone)* Add the **Instant Hotspot** Quick Settings tile to wake your paired host phone over Bluetooth and auto-connect anytime.
+6. Flip the **Master Switch** ON — your devices now stay seamlessly linked!
 
 ---
 
@@ -266,7 +284,7 @@ flowchart LR
 
 ### One-Command Local Build
 ```powershell
-# Build Windows Release + run all 40 tests + package Setup.exe, .msi, and Portable.zip
+# Build Windows Release + run all 46 tests + package Setup.exe, .msi, and Portable.zip
 .\build-all.ps1 -Release -PublishWindows -SkipAndroid
 
 # Build Android Release APK (and optionally install via wireless ADB)
@@ -277,14 +295,14 @@ flowchart LR
 ```
 
 ### Automated Releases (GitHub Actions)
-Pushes to `main`, `v*` tags, or manual `workflow_dispatch` runs trigger [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml), which automatically builds the native Shell Extension, runs all **40 Windows tests**, packages `Setup.exe` + `.msi` + `Portable.zip`, builds the Android Release APK, generates `SHA256SUMS.txt`, and publishes to **GitHub Releases**.
+Pushes to `main`, `v*` tags, or manual `workflow_dispatch` runs trigger [`.github/workflows/build-and-release.yml`](.github/workflows/build-and-release.yml), which automatically builds the native Shell Extension, runs all **46 Windows tests**, packages `Setup.exe` + `.msi` + `Portable.zip`, builds the Android Release APK, generates `SHA256SUMS.txt`, and publishes to **GitHub Releases**.
 
 ---
 
 ## 📚 Documentation
 
 - **[`FEATURES_LIST.md`](FEATURES_LIST.md)** — Exhaustive feature inventory, internal mechanisms, file map, invariants, and modification cookbooks *(designed as a drop-in AI context document)*.
-- **[`protocol/PROTOCOL.md`](protocol/PROTOCOL.md)** — Complete `BPHN v1` binary frame layout, packet types (`1–19`), ports, and UUID specification.
+- **[`protocol/PROTOCOL.md`](protocol/PROTOCOL.md)** — Complete `BPHN v1` binary frame layout, packet types (`1–23`), ports, and UUID specification.
 
 ---
 

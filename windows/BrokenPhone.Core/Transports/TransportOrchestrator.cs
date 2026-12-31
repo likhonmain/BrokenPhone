@@ -25,12 +25,18 @@ public sealed class TransportOrchestrator : IDisposable
     {
         public string DeviceId { get; init; } = "";
         public string DeviceName { get; set; } = "Android Phone";
+        public string DeviceType { get; set; } = "PHONE"; // PHONE | TABLET | PC
         public TransportKind Transport { get; set; }
         public CodecKind Codec { get; set; } = CodecKind.Opus;
         public System.Net.IPEndPoint? UdpEndPoint { get; set; }
         public StreamPeerSession? StreamSession { get; set; }
         public StreamPeerSession? DataStreamSession { get; set; }
         public StreamPeerSession? FileStreamSession { get; set; }
+        public PeerCapabilitiesPayload Capabilities { get; set; } = new();
+        public bool SupportsV3Mesh { get; set; }
+        public bool HotspotActive { get; set; }
+        public string BtMac { get; set; } = "";
+        public int MeshPort { get; set; } = ProtocolConstants.DefaultMeshTcpPort;
         public bool IsYielded { get; set; }
         public string YieldedBy { get; set; } = "";
         public bool IsPhoneMuted { get; set; }
@@ -98,6 +104,8 @@ public sealed class TransportOrchestrator : IDisposable
     public event Action<FeatureSyncPayload>? FeatureStateChanged;
     public event Action<AppearanceSyncPayload>? AppearanceChanged;
     public event Action<SettingsSyncPayload>? SettingsSynced;
+    public event Action<string, HotspotStatusPayload>? HotspotStatusReceived; // (deviceId, status)
+    public event Action<PeerCapabilitiesPayload>? PeerCapabilitiesUpdated;
 
     public TransportOrchestrator(AppConfig config)
     {
@@ -238,6 +246,86 @@ public sealed class TransportOrchestrator : IDisposable
         Revision = Config.FeatureSyncRevision,
         Sender = "PC"
     };
+
+    public PeerCapabilitiesPayload GetLocalCapabilities() => new()
+    {
+        DeviceId = Config.PcId,
+        DeviceName = Environment.MachineName,
+        DeviceType = "PC",
+        SendMic = false,
+        RecvMic = Config.RecvMic,
+        SendClipboard = Config.SendClipboard,
+        RecvClipboard = Config.RecvClipboard,
+        SendFiles = Config.SendFiles,
+        RecvFiles = Config.RecvFiles,
+        ShareHotspot = false,
+        RecvHotspot = Config.RecvHotspot,
+        HotspotActive = false,
+        BtMac = CurrentBtMac,
+        MeshPort = Config.TcpPort,
+        Revision = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+    };
+
+    /// <summary>
+    /// Updates THIS PC's directional Send / Receive permissions locally (never overwrites other devices' toggles)
+    /// and advertises updated read-only capabilities to all connected mesh peers via PEER_CAPS.
+    /// </summary>
+    public void SetDirectionalPermissions(
+        bool? sendClipboard = null,
+        bool? recvClipboard = null,
+        bool? sendFiles = null,
+        bool? recvFiles = null,
+        bool? recvMic = null,
+        bool? recvHotspot = null)
+    {
+        PeerCapabilitiesPayload caps;
+        bool micChanged;
+        lock (_stateLock)
+        {
+            bool nextSendClip = sendClipboard ?? Config.SendClipboard;
+            bool nextRecvClip = recvClipboard ?? Config.RecvClipboard;
+            bool nextSendFiles = sendFiles ?? Config.SendFiles;
+            bool nextRecvFiles = recvFiles ?? Config.RecvFiles;
+            bool nextRecvMic = recvMic ?? Config.RecvMic;
+            bool nextRecvHotspot = recvHotspot ?? Config.RecvHotspot;
+
+            if (nextSendClip == Config.SendClipboard &&
+                nextRecvClip == Config.RecvClipboard &&
+                nextSendFiles == Config.SendFiles &&
+                nextRecvFiles == Config.RecvFiles &&
+                nextRecvMic == Config.RecvMic &&
+                nextRecvHotspot == Config.RecvHotspot)
+            {
+                return;
+            }
+
+            micChanged = nextRecvMic != Config.RecvMic;
+            Config.SendClipboard = nextSendClip;
+            Config.RecvClipboard = nextRecvClip;
+            Config.SendFiles = nextSendFiles;
+            Config.RecvFiles = nextRecvFiles;
+            Config.RecvMic = nextRecvMic;
+            Config.RecvHotspot = nextRecvHotspot;
+            Config.DirectionalCapsInitialized = true;
+
+            // Keep legacy aggregate flags coherent
+            Config.MicEnabled = nextRecvMic;
+            Config.ClipboardEnabled = nextSendClip || nextRecvClip;
+            Config.FilesEnabled = nextSendFiles || nextRecvFiles;
+            Config.Save();
+            caps = GetLocalCapabilities();
+        }
+
+        if (micChanged)
+        {
+            if (!Config.RecvMic) Pipeline.Reset();
+            SyncCaptureCommandsToPeers(force: true);
+            UpdateBleBeacon();
+        }
+
+        BroadcastControlPacket(BmicPacket.CreateJson(PacketType.PeerCaps, caps, NextSeq()));
+        EmitTelemetry();
+    }
 
     public AppearanceSyncPayload GetCurrentAppearance() => new()
     {
@@ -432,6 +520,18 @@ public sealed class TransportOrchestrator : IDisposable
             Config.MicEnabled = nextMic;
             Config.ClipboardEnabled = nextClip;
             Config.FilesEnabled = nextFiles;
+            if (mic.HasValue) Config.RecvMic = mic.Value;
+            if (clipboard.HasValue)
+            {
+                Config.SendClipboard = clipboard.Value;
+                Config.RecvClipboard = clipboard.Value;
+            }
+            if (files.HasValue)
+            {
+                Config.SendFiles = files.Value;
+                Config.RecvFiles = files.Value;
+            }
+            Config.DirectionalCapsInitialized = true;
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Config.FeatureSyncRevision = Math.Max(nowMs, Config.FeatureSyncRevision + 1);
             Config.Save();
@@ -446,6 +546,7 @@ public sealed class TransportOrchestrator : IDisposable
         }
 
         BroadcastControlPacket(BmicPacket.CreateJson(PacketType.FeatureSync, payload, NextSeq()));
+        BroadcastV3ControlPacket(BmicPacket.CreateJson(PacketType.PeerCaps, GetLocalCapabilities(), NextSeq()));
         FeatureStateChanged?.Invoke(payload);
         EmitTelemetry();
     }
@@ -476,6 +577,122 @@ public sealed class TransportOrchestrator : IDisposable
 
         BroadcastControlPacket(BmicPacket.CreateJson(PacketType.AppearanceSync, payload, NextSeq()));
         AppearanceChanged?.Invoke(payload);
+    }
+
+    public string GetPeerName(string? deviceId)
+    {
+        if (!string.IsNullOrWhiteSpace(deviceId) && _peers.TryGetValue(deviceId, out var p))
+            return string.IsNullOrWhiteSpace(p.DeviceName) ? deviceId : p.DeviceName;
+        return "Device";
+    }
+
+    public List<string> GetFileTargetDeviceIds(string? preferredDeviceId = null)
+    {
+        string target = string.IsNullOrWhiteSpace(preferredDeviceId)
+            ? (Config.SelectedFileTargetDeviceId ?? "")
+            : preferredDeviceId.Trim();
+
+        if (string.Equals(target, "ALL", StringComparison.OrdinalIgnoreCase))
+        {
+            return _peers.Values
+                .Where(p => p.Capabilities?.RecvFiles ?? true)
+                .OrderBy(p => p.ConnectedUtc)
+                .Select(p => p.DeviceId)
+                .ToList();
+        }
+
+        if (!string.IsNullOrWhiteSpace(target) && _peers.TryGetValue(target, out var exact) && (exact.Capabilities?.RecvFiles ?? true))
+            return new List<string> { exact.DeviceId };
+
+        string? fallback = GetTargetDeviceId(null);
+        if (fallback != null && _peers.TryGetValue(fallback, out var fp) && (fp.Capabilities?.RecvFiles ?? true))
+            return new List<string> { fp.DeviceId };
+
+        var any = _peers.Values.FirstOrDefault(p => p.Capabilities?.RecvFiles ?? true);
+        return any != null ? new List<string> { any.DeviceId } : new List<string>();
+    }
+
+    public async Task<bool> BroadcastClipboardTextAsync(
+        BmicPacket packet,
+        string? excludeDeviceId = null,
+        IReadOnlySet<string>? seenBy = null,
+        string? originDeviceId = null,
+        CancellationToken ct = default)
+    {
+        var targets = _peers.Values.Where(p =>
+            (p.Capabilities?.RecvClipboard ?? true) &&
+            !string.Equals(p.DeviceId, excludeDeviceId, StringComparison.Ordinal) &&
+            !string.Equals(p.DeviceId, originDeviceId, StringComparison.Ordinal) &&
+            (seenBy == null || !seenBy.Contains(p.DeviceId))
+        ).ToList();
+
+        if (targets.Count == 0) return false;
+        var tasks = targets.Select(t => SendClipboardTextToPeerAsync(t.DeviceId, packet, ct)).ToArray();
+        bool[] results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results.Any(r => r);
+    }
+
+    public async Task<bool> BroadcastClipboardReliableAsync(
+        BmicPacket packet,
+        string? excludeDeviceId = null,
+        IReadOnlySet<string>? seenBy = null,
+        string? originDeviceId = null,
+        CancellationToken ct = default)
+    {
+        var targets = _peers.Values.Where(p =>
+            (p.Capabilities?.RecvClipboard ?? true) &&
+            !string.Equals(p.DeviceId, excludeDeviceId, StringComparison.Ordinal) &&
+            !string.Equals(p.DeviceId, originDeviceId, StringComparison.Ordinal) &&
+            (seenBy == null || !seenBy.Contains(p.DeviceId))
+        ).ToList();
+
+        if (targets.Count == 0) return false;
+        var tasks = targets.Select(t => SendReliableToPeerAsync(t.DeviceId, packet, ct)).ToArray();
+        bool[] results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results.Any(r => r);
+    }
+
+    public async Task<bool> SendHotspotCommandAsync(string? hostDeviceId, string action, int autoOffMinutes = 0, CancellationToken ct = default)
+    {
+        PeerRecord? host = null;
+        if (!string.IsNullOrWhiteSpace(hostDeviceId) && _peers.TryGetValue(hostDeviceId, out var explicitPeer))
+            host = explicitPeer;
+        host ??= !string.IsNullOrWhiteSpace(Config.PreferredHotspotHostId) && _peers.TryGetValue(Config.PreferredHotspotHostId, out var prefPeer)
+            ? prefPeer
+            : null;
+        host ??= _peers.Values.FirstOrDefault(p => p.Capabilities?.ShareHotspot == true);
+        host ??= _peers.Values.FirstOrDefault();
+        if (host == null) return false;
+
+        var cmd = new HotspotCmdPayload
+        {
+            Action = string.IsNullOrWhiteSpace(action) ? "STATUS" : action.Trim().ToUpperInvariant(),
+            RequesterDeviceId = Config.PcId,
+            RequesterName = Environment.MachineName,
+            AutoOffMinutes = autoOffMinutes
+        };
+        var pkt = BmicPacket.CreateJson(PacketType.HotspotCmd, cmd, NextSeq());
+        if (await SendReliableToPeerAsync(host.DeviceId, pkt, ct).ConfigureAwait(false))
+            return true;
+        if (host.UdpEndPoint != null)
+        {
+            try
+            {
+                await _udp.SendAsync(pkt, host.UdpEndPoint).ConfigureAwait(false);
+                return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    public string? GetPreferredHotspotBtMac(string? hostDeviceId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(hostDeviceId) && _peers.TryGetValue(hostDeviceId, out var p) && !string.IsNullOrWhiteSpace(p.BtMac))
+            return p.BtMac;
+        var host = _peers.Values.FirstOrDefault(x => x.Capabilities?.ShareHotspot == true && !string.IsNullOrWhiteSpace(x.BtMac));
+        if (host != null) return host.BtMac;
+        return string.IsNullOrWhiteSpace(Config.PreferredHotspotBtMac) ? null : Config.PreferredHotspotBtMac;
     }
 
     public string? GetTargetDeviceId(string? preferredDeviceId = null)
@@ -616,6 +833,8 @@ public sealed class TransportOrchestrator : IDisposable
         return HasUsableLane();
     }
 
+    private static bool CanPeerProvideMic(PeerRecord peer) => peer.Capabilities?.SendMic ?? true;
+
     private void SendLaneStatusPing(PeerRecord peer)
     {
         long nowUs = Stopwatch.GetTimestamp() * 1_000_000L / Stopwatch.Frequency;
@@ -632,8 +851,8 @@ public sealed class TransportOrchestrator : IDisposable
                    || (peer.StreamSession != null && !peer.StreamSession.IsBroken);
         }
         var flags = PacketFlags.LanesReported;
-        if (isActive) flags |= PacketFlags.RoleActive;
-        if (isActive && wantCap) flags |= PacketFlags.PcWantCapture;
+        if (isActive && CanPeerProvideMic(peer)) flags |= PacketFlags.RoleActive;
+        if (isActive && wantCap && CanPeerProvideMic(peer)) flags |= PacketFlags.PcWantCapture;
         if (hasData) flags |= PacketFlags.HasDataLane;
         if (hasFile) flags |= PacketFlags.HasFileLane;
         var ping = BmicPacket.CreatePing(nowUs, NextSeq(), flags);
@@ -686,6 +905,18 @@ public sealed class TransportOrchestrator : IDisposable
         return await SendReliableToPeerAsync(id, packet, ct).ConfigureAwait(false);
     }
 
+    private void BroadcastV3ControlPacket(BmicPacket pkt)
+    {
+        foreach (var peer in _peers.Values)
+        {
+            if (!peer.SupportsV3Mesh) continue;
+            if (peer.DataStreamSession != null)
+                _ = peer.DataStreamSession.SendAsync(pkt);
+            else
+                _ = SendToPeerAsync(peer, pkt);
+        }
+    }
+
     private void BroadcastControlPacket(BmicPacket pkt)
     {
         foreach (var peer in _peers.Values)
@@ -709,6 +940,12 @@ public sealed class TransportOrchestrator : IDisposable
                 Config.MicEnabled = incoming.MicEnabled;
                 Config.ClipboardEnabled = incoming.ClipboardEnabled;
                 Config.FilesEnabled = incoming.FilesEnabled;
+                Config.RecvMic = incoming.MicEnabled;
+                Config.SendClipboard = incoming.ClipboardEnabled;
+                Config.RecvClipboard = incoming.ClipboardEnabled;
+                Config.SendFiles = incoming.FilesEnabled;
+                Config.RecvFiles = incoming.FilesEnabled;
+                Config.DirectionalCapsInitialized = true;
                 Config.FeatureSyncRevision = incoming.Revision;
                 Config.Save();
                 applied = GetCurrentFeatures();
@@ -1088,7 +1325,7 @@ public sealed class TransportOrchestrator : IDisposable
 
     private bool ShouldCaptureBeActive()
     {
-        if (!_masterEnabled || !Config.MicEnabled) return false;
+        if (!_masterEnabled || !Config.RecvMic || !Config.MicEnabled) return false;
         return Config.CaptureMode == CaptureMode.AlwaysActive || _pcMicRequested;
     }
 
@@ -1369,7 +1606,9 @@ public sealed class TransportOrchestrator : IDisposable
             {
                 var peer = FindPeerByEndpoint(udpEp, streamSession);
                 if (peer != null) peer.LastSeenUtc = DateTime.UtcNow;
-                if (Config.ClipboardEnabled)
+                // Always forward to ClipboardSyncEngine when MasterEnabled so loop-proof hub relay
+                // works across multi-device meshes while ClipboardSyncEngine strictly enforces Config.RecvClipboard!
+                if (_masterEnabled)
                 {
                     ClipboardPacketReceived?.Invoke(peer?.DeviceId ?? "", pkt);
                 }
@@ -1383,13 +1622,175 @@ public sealed class TransportOrchestrator : IDisposable
             {
                 var peer = FindPeerByEndpoint(udpEp, streamSession);
                 if (peer != null) peer.LastSeenUtc = DateTime.UtcNow;
-                if (Config.FilesEnabled)
+                if (_masterEnabled && (Config.RecvFiles || Config.SendFiles || Config.FilesEnabled))
                 {
                     FilePacketReceived?.Invoke(peer?.DeviceId ?? "", pkt);
                 }
                 break;
             }
+
+            case PacketType.PeerCaps:
+            {
+                var peer = FindPeerByEndpoint(udpEp, streamSession);
+                var caps = pkt.DeserializeJson<PeerCapabilitiesPayload>();
+                if (caps != null)
+                {
+                    if (peer == null && !string.IsNullOrWhiteSpace(caps.DeviceId))
+                        _peers.TryGetValue(caps.DeviceId, out peer);
+                    if (peer != null)
+                    {
+                        ApplyPeerCapabilities(peer, caps);
+                        BroadcastMeshDirectory();
+                        EmitTelemetry();
+                    }
+                    PeerCapabilitiesUpdated?.Invoke(caps);
+                }
+                break;
+            }
+
+            case PacketType.HotspotStatus:
+            {
+                var peer = FindPeerByEndpoint(udpEp, streamSession);
+                var hs = pkt.DeserializeJson<HotspotStatusPayload>();
+                if (hs != null)
+                {
+                    if (peer == null && !string.IsNullOrWhiteSpace(hs.HostDeviceId))
+                        _peers.TryGetValue(hs.HostDeviceId, out peer);
+                    if (peer != null)
+                    {
+                        peer.LastSeenUtc = DateTime.UtcNow;
+                        peer.HotspotActive = hs.Active;
+                        if (hs.BatteryPct >= 0) peer.BatteryPct = hs.BatteryPct;
+                        RememberHotspotHostIfEligible(peer);
+                    }
+                    HotspotStatusReceived?.Invoke(peer?.DeviceId ?? hs.HostDeviceId, hs);
+                    BroadcastMeshDirectory();
+                    EmitTelemetry();
+                }
+                break;
+            }
+
+            case PacketType.HotspotCmd:
+            {
+                var peer = FindPeerByEndpoint(udpEp, streamSession);
+                if (peer != null)
+                {
+                    var reply = new HotspotStatusPayload
+                    {
+                        Ok = false,
+                        Active = false,
+                        HostDeviceId = Config.PcId,
+                        HostDeviceName = Environment.MachineName,
+                        Detail = "PC acts as a hotspot client, not a cellular hotspot host."
+                    };
+                    _ = SendToPeerReliableOrPrimary(peer, BmicPacket.CreateJson(PacketType.HotspotStatus, reply, NextSeq()));
+                }
+                break;
+            }
         }
+    }
+
+    private void ApplyPeerCapabilities(PeerRecord peer, PeerCapabilitiesPayload? caps)
+    {
+        if (caps == null) return;
+        bool activeLostMic = false;
+        lock (_stateLock)
+        {
+            peer.LastSeenUtc = DateTime.UtcNow;
+            peer.Capabilities = caps;
+            peer.SupportsV3Mesh = true;
+            peer.HotspotActive = caps.HotspotActive;
+            if (!string.IsNullOrWhiteSpace(caps.DeviceName))
+                peer.DeviceName = caps.DeviceName.Trim();
+            if (!string.IsNullOrWhiteSpace(caps.DeviceType))
+                peer.DeviceType = caps.DeviceType.Trim().ToUpperInvariant();
+            if (!string.IsNullOrWhiteSpace(caps.BtMac))
+                peer.BtMac = caps.BtMac.Trim().ToUpperInvariant();
+            if (caps.MeshPort > 0)
+                peer.MeshPort = caps.MeshPort;
+
+            RememberHotspotHostIfEligible(peer);
+
+            if (peer.DeviceId == _activeDeviceId && !CanPeerProvideMic(peer))
+            {
+                activeLostMic = true;
+                var replacement = _peers.Values
+                    .Where(p => p.DeviceId != peer.DeviceId && CanPeerProvideMic(p))
+                    .OrderByDescending(p => p.DeviceId == Config.PrimaryPhoneDeviceId)
+                    .ThenBy(p => p.ConnectedUtc)
+                    .FirstOrDefault();
+                if (replacement != null)
+                {
+                    _activeDeviceId = replacement.DeviceId;
+                    Pipeline.SetTransportHint(replacement.Transport);
+                    replacement.LastAudioPacketUtc = DateTime.MinValue;
+                }
+            }
+            else if ((_activeDeviceId == null || (_peers.TryGetValue(_activeDeviceId, out var cur) && !CanPeerProvideMic(cur))) &&
+                     CanPeerProvideMic(peer))
+            {
+                _activeDeviceId = peer.DeviceId;
+                Pipeline.SetTransportHint(peer.Transport);
+                activeLostMic = true;
+            }
+        }
+        if (activeLostMic)
+        {
+            Pipeline.Reset();
+            SyncCaptureCommandsToPeers(force: true);
+        }
+    }
+
+    private void RememberHotspotHostIfEligible(PeerRecord peer)
+    {
+        if (peer.Capabilities?.ShareHotspot != true) return;
+        bool changed = false;
+        if (string.IsNullOrWhiteSpace(Config.PreferredHotspotHostId))
+        {
+            Config.PreferredHotspotHostId = peer.DeviceId;
+            Config.PreferredHotspotHostName = peer.DeviceName;
+            changed = true;
+        }
+        if (string.Equals(Config.PreferredHotspotHostId, peer.DeviceId, StringComparison.Ordinal))
+        {
+            if (!string.Equals(Config.PreferredHotspotHostName, peer.DeviceName, StringComparison.Ordinal))
+            {
+                Config.PreferredHotspotHostName = peer.DeviceName;
+                changed = true;
+            }
+            if (!string.IsNullOrWhiteSpace(peer.BtMac) &&
+                !string.Equals(Config.PreferredHotspotBtMac, peer.BtMac, StringComparison.OrdinalIgnoreCase))
+            {
+                Config.PreferredHotspotBtMac = peer.BtMac;
+                changed = true;
+            }
+        }
+        if (changed) Config.Save();
+    }
+
+    private void BroadcastMeshDirectory()
+    {
+        if (_peers.Count < 2) return;
+        var dir = new MeshDirectoryPayload
+        {
+            HubDeviceId = Config.PcId,
+            HubDeviceName = Environment.MachineName,
+            Peers = _peers.Values.Select(p => new MeshDirectoryEntry
+            {
+                DeviceId = p.DeviceId,
+                DeviceName = p.DeviceName,
+                DeviceType = p.DeviceType,
+                Transport = ProtocolConstants.TransportShortName(p.Transport),
+                SendMic = p.Capabilities?.SendMic ?? true,
+                RecvClipboard = p.Capabilities?.RecvClipboard ?? true,
+                RecvFiles = p.Capabilities?.RecvFiles ?? true,
+                ShareHotspot = p.Capabilities?.ShareHotspot ?? false,
+                HotspotActive = p.HotspotActive,
+                BatteryPct = p.BatteryPct
+            }).ToList()
+        };
+        var pkt = BmicPacket.CreateJson(PacketType.MeshDirectory, dir, NextSeq());
+        BroadcastV3ControlPacket(pkt);
     }
 
     private Task SendToPeerReliableOrPrimary(PeerRecord peer, BmicPacket pkt)
@@ -1403,8 +1804,10 @@ public sealed class TransportOrchestrator : IDisposable
         var hello = pkt.DeserializeJson<HelloPayload>();
         if (hello == null || string.IsNullOrWhiteSpace(hello.DeviceId)) return;
 
-        // Reconcile synced feature toggles, appearance, and module settings (latest revision wins!)
-        ReconcileRemoteFeatures(hello.Features);
+        // Reconcile appearance and module settings (latest revision wins!).
+        // Only apply legacy FeatureSync when peer did NOT send v3 per-device directional Capabilities.
+        if (hello.Capabilities == null)
+            ReconcileRemoteFeatures(hello.Features);
         ReconcileRemoteAppearance(hello.Appearance);
         ReconcileRemoteSettings(hello.Settings);
 
@@ -1415,6 +1818,7 @@ public sealed class TransportOrchestrator : IDisposable
             {
                 DeviceId = id,
                 DeviceName = string.IsNullOrWhiteSpace(hello.DeviceName) ? "Android Phone" : hello.DeviceName,
+                DeviceType = string.IsNullOrWhiteSpace(hello.DeviceType) ? "PHONE" : hello.DeviceType.Trim().ToUpperInvariant(),
                 Transport = actualTransport
             });
             StreamPeerSession? replacedSession = null;
@@ -1423,6 +1827,17 @@ public sealed class TransportOrchestrator : IDisposable
                 peerComp.LastSeenUtc = DateTime.UtcNow;
                 if (!string.IsNullOrWhiteSpace(hello.DeviceName))
                     peerComp.DeviceName = hello.DeviceName;
+                if (!string.IsNullOrWhiteSpace(hello.DeviceType))
+                    peerComp.DeviceType = hello.DeviceType.Trim().ToUpperInvariant();
+                if (hello.Capabilities != null)
+                {
+                    peerComp.Capabilities = hello.Capabilities;
+                    peerComp.SupportsV3Mesh = true;
+                    peerComp.HotspotActive = hello.Capabilities.HotspotActive;
+                    if (!string.IsNullOrWhiteSpace(hello.Capabilities.BtMac))
+                        peerComp.BtMac = hello.Capabilities.BtMac.Trim().ToUpperInvariant();
+                    RememberHotspotHostIfEligible(peerComp);
+                }
                 if (channel == "DATA")
                 {
                     if (peerComp.DataStreamSession != null && peerComp.DataStreamSession != streamSession)
@@ -1448,8 +1863,8 @@ public sealed class TransportOrchestrator : IDisposable
             var compAck = BmicPacket.CreateJson(PacketType.HelloAck, new HelloAckPayload
             {
                 Accepted = true,
-                Role = peerComp.DeviceId == _activeDeviceId ? "ACTIVE" : "STANDBY",
-                CaptureActive = peerComp.DeviceId == _activeDeviceId && ShouldCaptureBeActive(),
+                Role = (peerComp.DeviceId == _activeDeviceId && CanPeerProvideMic(peerComp)) ? "ACTIVE" : "STANDBY",
+                CaptureActive = peerComp.DeviceId == _activeDeviceId && CanPeerProvideMic(peerComp) && ShouldCaptureBeActive(),
                 PcName = Environment.MachineName,
                 PcId = Config.PcId,
                 LanIp = CurrentLanIp,
@@ -1461,9 +1876,11 @@ public sealed class TransportOrchestrator : IDisposable
                 BtMac = CurrentBtMac,
                 Features = GetCurrentFeatures(),
                 Appearance = GetCurrentAppearance(),
-                Settings = GetCurrentSettings()
+                Settings = GetCurrentSettings(),
+                Capabilities = GetLocalCapabilities()
             }, NextSeq());
             _ = streamSession.SendAsync(compAck);
+            BroadcastMeshDirectory();
             EmitTelemetry();
             return;
         }
@@ -1494,8 +1911,20 @@ public sealed class TransportOrchestrator : IDisposable
                                 || (streamSession != null && streamSession != peer.StreamSession);
 
             peer.DeviceName = string.IsNullOrWhiteSpace(hello.DeviceName) ? "Android Phone" : hello.DeviceName;
+            peer.DeviceType = string.IsNullOrWhiteSpace(hello.DeviceType) ? "PHONE" : hello.DeviceType.Trim().ToUpperInvariant();
             peer.Codec = hello.Codec.Equals("PCM16", StringComparison.OrdinalIgnoreCase) ? CodecKind.Pcm16 : CodecKind.Opus;
             peer.LastSeenUtc = DateTime.UtcNow;
+            if (hello.Capabilities != null)
+            {
+                peer.Capabilities = hello.Capabilities;
+                peer.SupportsV3Mesh = true;
+                peer.HotspotActive = hello.Capabilities.HotspotActive;
+                if (!string.IsNullOrWhiteSpace(hello.Capabilities.BtMac))
+                    peer.BtMac = hello.Capabilities.BtMac.Trim().ToUpperInvariant();
+                if (hello.Capabilities.MeshPort > 0)
+                    peer.MeshPort = hello.Capabilities.MeshPort;
+                RememberHotspotHostIfEligible(peer);
+            }
 
             // Accept higher/equal priority transport, stale transport replacement, OR explicit client transport switch
             // (e.g. phone switched from Wi-Fi LAN -> Mobile Data Tailscale or Bluetooth RFCOMM).
@@ -1534,14 +1963,19 @@ public sealed class TransportOrchestrator : IDisposable
                 currentActiveStaleOrGhost = !activeHasPrimary || activeSilentSec > 8.0;
             }
 
-            if (_activeDeviceId == null || currentActivePeer == null || currentActiveStaleOrGhost)
+            if (_activeDeviceId == null || currentActivePeer == null || currentActiveStaleOrGhost ||
+                (!CanPeerProvideMic(currentActivePeer) && CanPeerProvideMic(peer)))
             {
-                _activeDeviceId = peer.DeviceId;
-                _manualActiveDeviceId = null;
-                Pipeline.SetTransportHint(peer.Transport);
+                if (CanPeerProvideMic(peer) || _activeDeviceId == null || currentActivePeer == null || currentActiveStaleOrGhost)
+                {
+                    _activeDeviceId = peer.DeviceId;
+                    _manualActiveDeviceId = null;
+                    Pipeline.SetTransportHint(peer.Transport);
+                }
             }
             else if (_activeDeviceId != peer.DeviceId &&
                      _manualActiveDeviceId == null &&
+                     CanPeerProvideMic(peer) &&
                      !string.IsNullOrWhiteSpace(Config.PrimaryPhoneDeviceId) &&
                      peer.DeviceId == Config.PrimaryPhoneDeviceId &&
                      !ShouldCaptureBeActive())
@@ -1556,7 +1990,7 @@ public sealed class TransportOrchestrator : IDisposable
             }
         }
 
-        bool isActive = peer.DeviceId == _activeDeviceId;
+        bool isActive = peer.DeviceId == _activeDeviceId && CanPeerProvideMic(peer);
         bool wantCapture = isActive && ShouldCaptureBeActive();
         peer.LastSentRole = isActive ? "ACTIVE" : "STANDBY";
         peer.LastSentCaptureState = wantCapture;
@@ -1584,11 +2018,13 @@ public sealed class TransportOrchestrator : IDisposable
             BtMac = CurrentBtMac,
             Features = GetCurrentFeatures(),
             Appearance = GetCurrentAppearance(),
-            Settings = GetCurrentSettings()
+            Settings = GetCurrentSettings(),
+            Capabilities = GetLocalCapabilities()
         }, NextSeq());
 
         _ = SendToPeerAsync(peer, ack);
         SyncCaptureCommandsToPeers(force: false);
+        BroadcastMeshDirectory();
         EmitTelemetry();
     }
 
@@ -1618,8 +2054,9 @@ public sealed class TransportOrchestrator : IDisposable
             if (_activeDeviceId == deviceId)
             {
                 wasActive = true;
-                // Promote preferred primary if connected, otherwise earliest connected remaining peer
-                var next = _peers.Values.FirstOrDefault(p => p.DeviceId == Config.PrimaryPhoneDeviceId)
+                // Promote preferred primary if connected & mic-capable, otherwise earliest mic-capable remaining peer
+                var next = _peers.Values.FirstOrDefault(p => p.DeviceId == Config.PrimaryPhoneDeviceId && CanPeerProvideMic(p))
+                        ?? _peers.Values.Where(CanPeerProvideMic).OrderBy(p => p.ConnectedUtc).ThenBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault()
                         ?? _peers.Values.OrderBy(p => p.ConnectedUtc).ThenBy(p => p.DeviceId, StringComparer.Ordinal).FirstOrDefault();
                 _activeDeviceId = next?.DeviceId;
                 if (next != null)
@@ -1638,6 +2075,7 @@ public sealed class TransportOrchestrator : IDisposable
             Pipeline.Reset();
             SyncCaptureCommandsToPeers(force: true);
         }
+        BroadcastMeshDirectory();
         EmitTelemetry();
     }
 
@@ -1659,7 +2097,7 @@ public sealed class TransportOrchestrator : IDisposable
         DateTime now = DateTime.UtcNow;
         foreach (var peer in ordered)
         {
-            bool isActive = string.Equals(peer.DeviceId, activeId, StringComparison.Ordinal);
+            bool isActive = string.Equals(peer.DeviceId, activeId, StringComparison.Ordinal) && CanPeerProvideMic(peer);
             bool shouldStream = isActive && captureWanted;
             string role = isActive ? "ACTIVE" : "STANDBY";
 
@@ -2013,6 +2451,7 @@ public sealed class TransportOrchestrator : IDisposable
         {
             DeviceId = p.DeviceId,
             DeviceName = p.DeviceName,
+            DeviceType = p.DeviceType,
             Transport = p.Transport,
             Codec = p.Codec,
             IsActive = p.DeviceId == activeId,
@@ -2028,7 +2467,15 @@ public sealed class TransportOrchestrator : IDisposable
             LastSeenUtc = p.LastSeenUtc,
             EndpointLabel = p.StreamSession?.EndpointLabel ?? p.UdpEndPoint?.ToString() ?? "",
             HasReliableDataLane = p.DataStreamSession != null || p.StreamSession != null,
-            HasBulkFileLane = p.FileStreamSession != null || p.DataStreamSession != null || p.StreamSession != null
+            HasBulkFileLane = p.FileStreamSession != null || p.DataStreamSession != null || p.StreamSession != null,
+            SendMic = p.Capabilities?.SendMic ?? true,
+            SendClipboard = p.Capabilities?.SendClipboard ?? true,
+            RecvClipboard = p.Capabilities?.RecvClipboard ?? true,
+            SendFiles = p.Capabilities?.SendFiles ?? true,
+            RecvFiles = p.Capabilities?.RecvFiles ?? true,
+            ShareHotspot = p.Capabilities?.ShareHotspot ?? false,
+            HotspotActive = p.HotspotActive,
+            BtMac = p.BtMac
         }).ToList();
 
         return new LiveTelemetrySnapshot
@@ -2038,6 +2485,12 @@ public sealed class TransportOrchestrator : IDisposable
             MicEnabled = Config.MicEnabled,
             ClipboardEnabled = Config.ClipboardEnabled,
             FilesEnabled = Config.FilesEnabled,
+            SendClipboard = Config.SendClipboard,
+            RecvClipboard = Config.RecvClipboard,
+            SendFiles = Config.SendFiles,
+            RecvFiles = Config.RecvFiles,
+            RecvMic = Config.RecvMic,
+            RecvHotspot = Config.RecvHotspot,
             TailscaleEnabled = Config.TailscaleEnabled,
             PcMuted = _pcMuted,
             PcMicRequested = wantCapture,

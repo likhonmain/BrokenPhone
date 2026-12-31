@@ -17,11 +17,24 @@ public sealed class AppConfig
     public string PcId { get; set; } = Guid.NewGuid().ToString("N")[..12];
     public bool MasterEnabled { get; set; } = true;
 
-    // Two-way synced feature toggles (PC <-> Phone)
+    // Two-way synced legacy feature toggles (kept synced for backward compatibility)
     public bool MicEnabled { get; set; } = true;
     public bool ClipboardEnabled { get; set; } = true;
     public bool FilesEnabled { get; set; } = true;
     public long FeatureSyncRevision { get; set; } = 0;
+
+    // Per-Device Directional Send / Receive permissions (LOCAL to this PC — never clobbered by other devices!)
+    public bool DirectionalCapsInitialized { get; set; } = false;
+    public bool SendClipboard { get; set; } = true;
+    public bool RecvClipboard { get; set; } = true;
+    public bool SendFiles { get; set; } = true;
+    public bool RecvFiles { get; set; } = true;
+    public bool RecvMic { get; set; } = true;
+    public bool RecvHotspot { get; set; } = true;
+    public string PreferredHotspotHostId { get; set; } = "";
+    public string PreferredHotspotHostName { get; set; } = "";
+    public string PreferredHotspotBtMac { get; set; } = "";
+    public string SelectedFileTargetDeviceId { get; set; } = ""; // "" = Auto/Active | "ALL" | specific deviceId
 
     // Two-way synced Appearance settings (PC <-> Phone + Windows OS Light/Dark sync)
     public string ThemeId { get; set; } = "system";        // system | daylight_paper | obsidian_lime | nordic_slate | graphite_mono
@@ -229,6 +242,17 @@ public sealed class AppConfig
                         cfg.AutoStartInitialized = true;
                         changed = true;
                     }
+                    if (!cfg.DirectionalCapsInitialized)
+                    {
+                        cfg.RecvMic = cfg.MicEnabled;
+                        cfg.SendClipboard = cfg.ClipboardEnabled;
+                        cfg.RecvClipboard = cfg.ClipboardEnabled;
+                        cfg.SendFiles = cfg.FilesEnabled;
+                        cfg.RecvFiles = cfg.FilesEnabled;
+                        cfg.RecvHotspot = true;
+                        cfg.DirectionalCapsInitialized = true;
+                        changed = true;
+                    }
                     if (changed) cfg.Save();
                     return cfg;
                 }
@@ -243,6 +267,7 @@ public sealed class AppConfig
                 "BrokenPhone"),
             StartWithWindows = !IsPortableMode,
             AutoStartInitialized = true,
+            DirectionalCapsInitialized = true,
             EnableContextMenuIntegration = !IsPortableMode
         };
         fresh.Save();

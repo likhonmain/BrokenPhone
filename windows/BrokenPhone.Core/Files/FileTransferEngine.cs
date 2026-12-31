@@ -107,26 +107,52 @@ public sealed class FileTransferEngine : IDisposable
     public List<TransferProgressItem> GetActiveTransfersSnapshot()
         => _activeTransfers.Values.ToList();
 
-    /// <summary>Sends 1 or more local PC files (or folders expanded to files) to the connected Android phone.</summary>
+    /// <summary>Sends 1 or more local PC files (or folders expanded to files) to one or all connected devices.</summary>
     public async Task<(bool Ok, string Message)> SendFilesToPhoneAsync(
         IEnumerable<string> paths,
         string? targetDeviceId = null,
         CancellationToken ct = default)
     {
-        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.FilesEnabled)
-            return (false, "File Transfer is currently turned off.");
+        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.SendFiles)
+            return (false, "Send Files is currently turned off on this PC.");
 
         var resolvedFiles = ExpandPathsToFiles(paths);
         if (resolvedFiles.Count == 0)
             return (false, "No valid files selected to send.");
 
-        string? peerId = _orchestrator.GetTargetDeviceId(targetDeviceId);
-        if (peerId == null)
-            return (false, "No phone connected. Connect your phone first.");
+        var targetIds = _orchestrator.GetFileTargetDeviceIds(targetDeviceId);
+        if (targetIds.Count == 0)
+            return (false, "No connected device accepting files. Check Receive Files on target device.");
 
+        int succeededDevices = 0;
+        string lastMsg = "";
+        foreach (string peerId in targetIds)
+        {
+            var res = await SendFilesToSinglePeerAsync(resolvedFiles, peerId, ct).ConfigureAwait(false);
+            if (res.Ok) succeededDevices++;
+            lastMsg = res.Message;
+        }
+
+        if (targetIds.Count == 1)
+            return (succeededDevices > 0, lastMsg);
+
+        string multiMsg = succeededDevices > 0
+            ? $"Sent {resolvedFiles.Count} file(s) to {succeededDevices}/{targetIds.Count} devices"
+            : lastMsg;
+        if (succeededDevices > 0)
+            StatusToast?.Invoke("Delivered to Devices", multiMsg);
+        return (succeededDevices > 0, multiMsg);
+    }
+
+    private async Task<(bool Ok, string Message)> SendFilesToSinglePeerAsync(
+        List<string> resolvedFiles,
+        string peerId,
+        CancellationToken ct)
+    {
+        string peerName = _orchestrator.GetPeerName(peerId);
         bool laneReady = await _orchestrator.EnsureFileLaneReadyAsync(peerId, TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
         if (!laneReady)
-            return (false, "Phone file channel unavailable. Keep BrokenPhone connected and try again.");
+            return (false, $"{peerName} file channel unavailable. Keep BrokenPhone connected and try again.");
 
         bool isBt = _orchestrator.GetPeerTransport(peerId) == TransportKind.Bluetooth;
         int chunkSize = isBt ? 16 * 1024 : 64 * 1024;
@@ -144,7 +170,7 @@ public sealed class FileTransferEngine : IDisposable
             {
                 TransferId = transferId,
                 BatchId = batchId,
-                Direction = "PC → Phone",
+                Direction = $"PC → {peerName}",
                 FileName = fi.Name,
                 TotalBytes = fi.Length,
                 Status = "Transferring"
@@ -167,7 +193,9 @@ public sealed class FileTransferEngine : IDisposable
                     Sha256 = sha,
                     Action = FileTransferActions.PhoneAsk,
                     Persistence = FilePersistenceModes.Temporary,
-                    OriginDeviceId = _orchestrator.Config.PcId
+                    OriginDeviceId = _orchestrator.Config.PcId,
+                    OriginDeviceName = Environment.MachineName,
+                    TargetDeviceId = peerId
                 };
 
                 if (!await _orchestrator.SendFilePacketAsync(peerId, BmicPacket.CreateJson(PacketType.FileOffer, offer, NextSeq()), ct).ConfigureAwait(false))
@@ -260,9 +288,9 @@ public sealed class FileTransferEngine : IDisposable
         }
 
         string msg = sentCount == 1
-            ? $"Sent {Path.GetFileName(resolvedFiles[0])} to phone"
-            : $"Sent {sentCount} files to phone";
-        StatusToast?.Invoke("Delivered to Phone", msg);
+            ? $"Sent {Path.GetFileName(resolvedFiles[0])} to {peerName}"
+            : $"Sent {sentCount} files to {peerName}";
+        StatusToast?.Invoke($"Delivered to {peerName}", msg);
         return (sentCount > 0, msg);
     }
 
@@ -377,7 +405,7 @@ public sealed class FileTransferEngine : IDisposable
 
     private void OnFilePacket(string deviceId, BmicPacket pkt)
     {
-        if (!_orchestrator.MasterEnabled || !_orchestrator.Config.FilesEnabled) return;
+        if (!_orchestrator.MasterEnabled) return;
 
         switch (pkt.Type)
         {
@@ -386,6 +414,16 @@ public sealed class FileTransferEngine : IDisposable
                 var offer = pkt.DeserializeJson<FileOfferPayload>();
                 if (offer == null || string.IsNullOrWhiteSpace(offer.TransferId) || string.IsNullOrWhiteSpace(offer.FileName))
                     return;
+
+                if (!_orchestrator.Config.RecvFiles)
+                {
+                    SendAck(deviceId, offer.TransferId, "CANCELLED", "Receive Files is turned off on this PC.");
+                    return;
+                }
+
+                string senderLabel = !string.IsNullOrWhiteSpace(offer.OriginDeviceName)
+                    ? offer.OriginDeviceName
+                    : _orchestrator.GetPeerName(deviceId);
 
                 try
                 {
@@ -417,7 +455,7 @@ public sealed class FileTransferEngine : IDisposable
                     {
                         TransferId = offer.TransferId,
                         BatchId = batchId,
-                        Direction = "Phone → PC",
+                        Direction = $"{senderLabel} → PC",
                         FileName = safeName,
                         TotalBytes = offer.FileSize,
                         Status = "Receiving"

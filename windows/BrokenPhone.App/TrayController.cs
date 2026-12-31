@@ -14,6 +14,7 @@ public sealed class TrayController : IDisposable
     private readonly Action _sendFilesAction;
     private readonly Action _smartPasteAction;
     private readonly Action _toggleDropDockAction;
+    private readonly Action _instantHotspotAction;
     private readonly Action _exitApp;
     private readonly NotifyIcon _notifyIcon;
     private readonly ToolStripMenuItem _masterItem;
@@ -37,6 +38,7 @@ public sealed class TrayController : IDisposable
         Action sendFilesAction,
         Action smartPasteAction,
         Action toggleDropDockAction,
+        Action instantHotspotAction,
         Action exitApp)
     {
         _orchestrator = orchestrator;
@@ -45,6 +47,7 @@ public sealed class TrayController : IDisposable
         _sendFilesAction = sendFilesAction;
         _smartPasteAction = smartPasteAction;
         _toggleDropDockAction = toggleDropDockAction;
+        _instantHotspotAction = instantHotspotAction;
         _exitApp = exitApp;
 
         var menu = new ContextMenuStrip
@@ -58,12 +61,18 @@ public sealed class TrayController : IDisposable
 
         _masterItem = new ToolStripMenuItem("Power: ON  (Ctrl+Alt+P)", null, (_, _) =>
             _orchestrator.SetMasterEnabled(!_orchestrator.MasterEnabled));
-        _micToggleItem = new ToolStripMenuItem("Wireless Mic", null, (_, _) =>
-            _orchestrator.SetFeatureToggles(mic: !_orchestrator.Config.MicEnabled));
-        _clipToggleItem = new ToolStripMenuItem("Clipboard Sync", null, (_, _) =>
-            _orchestrator.SetFeatureToggles(clipboard: !_orchestrator.Config.ClipboardEnabled));
-        _filesToggleItem = new ToolStripMenuItem("File Transfer", null, (_, _) =>
-            _orchestrator.SetFeatureToggles(files: !_orchestrator.Config.FilesEnabled));
+        _micToggleItem = new ToolStripMenuItem("Receive Mic (This PC)", null, (_, _) =>
+            _orchestrator.SetDirectionalPermissions(recvMic: !_orchestrator.Config.RecvMic));
+        _clipToggleItem = new ToolStripMenuItem("Clipboard Sync (This PC)", null, (_, _) =>
+        {
+            bool next = !(_orchestrator.Config.SendClipboard || _orchestrator.Config.RecvClipboard);
+            _orchestrator.SetDirectionalPermissions(sendClipboard: next, recvClipboard: next);
+        });
+        _filesToggleItem = new ToolStripMenuItem("File Transfer (This PC)", null, (_, _) =>
+        {
+            bool next = !(_orchestrator.Config.SendFiles || _orchestrator.Config.RecvFiles);
+            _orchestrator.SetDirectionalPermissions(sendFiles: next, recvFiles: next);
+        });
         _dropDockItem = new ToolStripMenuItem("Show Quick-Drop Edge Dock", null, (_, _) =>
             _toggleDropDockAction());
         _muteItem = new ToolStripMenuItem("Mute Mic  (Ctrl+Alt+M)", null, (_, _) =>
@@ -79,7 +88,8 @@ public sealed class TrayController : IDisposable
         menu.Items.Add(_clipToggleItem);
         menu.Items.Add(_filesToggleItem);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Send Files to Phone...", null, (_, _) => _sendFilesAction());
+        menu.Items.Add("Instant Hotspot (Toggle Phone)", null, (_, _) => _instantHotspotAction());
+        menu.Items.Add("Send Files to Device...", null, (_, _) => _sendFilesAction());
         menu.Items.Add("Smart Paste Last Drop  (Ctrl+Alt+V)", null, (_, _) => _smartPasteAction());
         menu.Items.Add(_dropDockItem);
         menu.Items.Add(new ToolStripSeparator());

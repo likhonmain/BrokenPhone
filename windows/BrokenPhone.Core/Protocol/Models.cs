@@ -26,7 +26,13 @@ public enum PacketType : byte
     FileChunk = 16,
     FileComplete = 17,
     FileAck = 18,
-    SettingsSync = 19
+    SettingsSync = 19,
+
+    // BrokenPhone v3.0 Multi-Device Mesh, Directional Caps & Instant Hotspot
+    PeerCaps = 20,
+    HotspotStatus = 21,
+    HotspotCmd = 22,
+    MeshDirectory = 23
 }
 
 [Flags]
@@ -130,21 +136,86 @@ public sealed class SettingsSyncPayload
     [JsonPropertyName("sender")] public string Sender { get; set; } = "PC";
 }
 
+public sealed class PeerCapabilitiesPayload
+{
+    [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
+    [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
+    [JsonPropertyName("deviceType")] public string DeviceType { get; set; } = "PHONE"; // PHONE | TABLET | PC
+    [JsonPropertyName("sendMic")] public bool SendMic { get; set; } = true;
+    [JsonPropertyName("recvMic")] public bool RecvMic { get; set; } = false;
+    [JsonPropertyName("sendClipboard")] public bool SendClipboard { get; set; } = true;
+    [JsonPropertyName("recvClipboard")] public bool RecvClipboard { get; set; } = true;
+    [JsonPropertyName("sendFiles")] public bool SendFiles { get; set; } = true;
+    [JsonPropertyName("recvFiles")] public bool RecvFiles { get; set; } = true;
+    [JsonPropertyName("shareHotspot")] public bool ShareHotspot { get; set; } = false;
+    [JsonPropertyName("recvHotspot")] public bool RecvHotspot { get; set; } = false;
+    [JsonPropertyName("hotspotActive")] public bool HotspotActive { get; set; } = false;
+    [JsonPropertyName("btMac")] public string BtMac { get; set; } = "";
+    [JsonPropertyName("meshPort")] public int MeshPort { get; set; } = ProtocolConstants.DefaultMeshTcpPort;
+    [JsonPropertyName("revision")] public long Revision { get; set; }
+}
+
+public sealed class HotspotCmdPayload
+{
+    [JsonPropertyName("action")] public string Action { get; set; } = "STATUS"; // STATUS | START | STOP
+    [JsonPropertyName("requesterDeviceId")] public string RequesterDeviceId { get; set; } = "";
+    [JsonPropertyName("requesterName")] public string RequesterName { get; set; } = "";
+    [JsonPropertyName("autoOffMinutes")] public int AutoOffMinutes { get; set; } = 0;
+}
+
+public sealed class HotspotStatusPayload
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("ssid")] public string Ssid { get; set; } = "";
+    [JsonPropertyName("passphrase")] public string Passphrase { get; set; } = "";
+    [JsonPropertyName("security")] public string Security { get; set; } = "WPA2"; // WPA2 | WPA3 | OPEN
+    [JsonPropertyName("band")] public string Band { get; set; } = "5GHz";
+    [JsonPropertyName("batteryPct")] public int BatteryPct { get; set; } = -1;
+    [JsonPropertyName("networkType")] public string NetworkType { get; set; } = "";
+    [JsonPropertyName("hostDeviceId")] public string HostDeviceId { get; set; } = "";
+    [JsonPropertyName("hostDeviceName")] public string HostDeviceName { get; set; } = "";
+    [JsonPropertyName("detail")] public string Detail { get; set; } = "";
+}
+
+public sealed class MeshDirectoryEntry
+{
+    [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
+    [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "";
+    [JsonPropertyName("deviceType")] public string DeviceType { get; set; } = "PHONE";
+    [JsonPropertyName("transport")] public string Transport { get; set; } = "";
+    [JsonPropertyName("sendMic")] public bool SendMic { get; set; } = true;
+    [JsonPropertyName("recvClipboard")] public bool RecvClipboard { get; set; } = true;
+    [JsonPropertyName("recvFiles")] public bool RecvFiles { get; set; } = true;
+    [JsonPropertyName("shareHotspot")] public bool ShareHotspot { get; set; } = false;
+    [JsonPropertyName("hotspotActive")] public bool HotspotActive { get; set; } = false;
+    [JsonPropertyName("batteryPct")] public int BatteryPct { get; set; } = -1;
+}
+
+public sealed class MeshDirectoryPayload
+{
+    [JsonPropertyName("hubDeviceId")] public string HubDeviceId { get; set; } = "";
+    [JsonPropertyName("hubDeviceName")] public string HubDeviceName { get; set; } = "";
+    [JsonPropertyName("peers")] public List<MeshDirectoryEntry> Peers { get; set; } = new();
+}
+
 public sealed class HelloPayload
 {
     [JsonPropertyName("deviceId")] public string DeviceId { get; set; } = "";
     [JsonPropertyName("deviceName")] public string DeviceName { get; set; } = "Android Phone";
+    [JsonPropertyName("deviceType")] public string DeviceType { get; set; } = "PHONE"; // PHONE | TABLET | PC
     [JsonPropertyName("transport")] public string Transport { get; set; } = "LAN";
-    [JsonPropertyName("channel")] public string Channel { get; set; } = "PRIMARY"; // PRIMARY | DATA | FILE
+    [JsonPropertyName("channel")] public string Channel { get; set; } = "PRIMARY"; // PRIMARY | DATA | FILE | MESH
     [JsonPropertyName("codec")] public string Codec { get; set; } = "OPUS";
     [JsonPropertyName("sampleRate")] public int SampleRate { get; set; } = 48000;
     [JsonPropertyName("channels")] public int Channels { get; set; } = 1;
     [JsonPropertyName("frameMs")] public int FrameMs { get; set; } = 20;
-    [JsonPropertyName("appVersion")] public string AppVersion { get; set; } = "1.0.0";
+    [JsonPropertyName("appVersion")] public string AppVersion { get; set; } = "3.0.0";
     [JsonPropertyName("remoteMode")] public bool RemoteMode { get; set; }
     [JsonPropertyName("features")] public FeatureSyncPayload? Features { get; set; }
     [JsonPropertyName("appearance")] public AppearanceSyncPayload? Appearance { get; set; }
     [JsonPropertyName("settings")] public SettingsSyncPayload? Settings { get; set; }
+    [JsonPropertyName("capabilities")] public PeerCapabilitiesPayload? Capabilities { get; set; }
 }
 
 public sealed class HelloAckPayload
@@ -164,6 +235,7 @@ public sealed class HelloAckPayload
     [JsonPropertyName("features")] public FeatureSyncPayload? Features { get; set; }
     [JsonPropertyName("appearance")] public AppearanceSyncPayload? Appearance { get; set; }
     [JsonPropertyName("settings")] public SettingsSyncPayload? Settings { get; set; }
+    [JsonPropertyName("capabilities")] public PeerCapabilitiesPayload? Capabilities { get; set; }
 }
 
 public sealed class CmdCapturePayload
@@ -206,10 +278,14 @@ public sealed class ClipTextPayload
 {
     [JsonPropertyName("clipId")] public string ClipId { get; set; } = "";
     [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
+    [JsonPropertyName("canonicalSha256")] public string CanonicalSha256 { get; set; } = "";
     [JsonPropertyName("originDeviceId")] public string OriginDeviceId { get; set; } = "";
+    [JsonPropertyName("originDeviceName")] public string OriginDeviceName { get; set; } = "";
     [JsonPropertyName("text")] public string Text { get; set; } = "";
     [JsonPropertyName("isSensitive")] public bool IsSensitive { get; set; }
     [JsonPropertyName("timestampUtcMs")] public long TimestampUtcMs { get; set; }
+    [JsonPropertyName("hopCount")] public int HopCount { get; set; }
+    [JsonPropertyName("seenBy")] public List<string> SeenBy { get; set; } = new();
 }
 
 public sealed class ClipImageMetaPayload
@@ -217,11 +293,14 @@ public sealed class ClipImageMetaPayload
     [JsonPropertyName("clipId")] public string ClipId { get; set; } = "";
     [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
     [JsonPropertyName("originDeviceId")] public string OriginDeviceId { get; set; } = "";
+    [JsonPropertyName("originDeviceName")] public string OriginDeviceName { get; set; } = "";
     [JsonPropertyName("mimeType")] public string MimeType { get; set; } = "image/png";
     [JsonPropertyName("byteLength")] public int ByteLength { get; set; }
     [JsonPropertyName("totalChunks")] public int TotalChunks { get; set; }
     [JsonPropertyName("isSensitive")] public bool IsSensitive { get; set; }
     [JsonPropertyName("timestampUtcMs")] public long TimestampUtcMs { get; set; }
+    [JsonPropertyName("hopCount")] public int HopCount { get; set; }
+    [JsonPropertyName("seenBy")] public List<string> SeenBy { get; set; } = new();
 }
 
 public sealed class FileOfferPayload
@@ -237,6 +316,8 @@ public sealed class FileOfferPayload
     [JsonPropertyName("action")] public string Action { get; set; } = FileTransferActions.FloatingCard;
     [JsonPropertyName("persistence")] public string Persistence { get; set; } = FilePersistenceModes.Temporary;
     [JsonPropertyName("originDeviceId")] public string OriginDeviceId { get; set; } = "";
+    [JsonPropertyName("originDeviceName")] public string OriginDeviceName { get; set; } = "";
+    [JsonPropertyName("targetDeviceId")] public string TargetDeviceId { get; set; } = "";
 }
 
 public sealed class FileCompletePayload
@@ -314,6 +395,7 @@ public sealed class ConnectedPhoneInfo
 {
     public string DeviceId { get; set; } = "";
     public string DeviceName { get; set; } = "";
+    public string DeviceType { get; set; } = "PHONE";
     public TransportKind Transport { get; set; }
     public CodecKind Codec { get; set; }
     public bool IsActive { get; set; }
@@ -330,6 +412,14 @@ public sealed class ConnectedPhoneInfo
     public string EndpointLabel { get; set; } = "";
     public bool HasReliableDataLane { get; set; }
     public bool HasBulkFileLane { get; set; }
+    public bool SendMic { get; set; } = true;
+    public bool SendClipboard { get; set; } = true;
+    public bool RecvClipboard { get; set; } = true;
+    public bool SendFiles { get; set; } = true;
+    public bool RecvFiles { get; set; } = true;
+    public bool ShareHotspot { get; set; } = false;
+    public bool HotspotActive { get; set; } = false;
+    public string BtMac { get; set; } = "";
 }
 
 public sealed class LiveTelemetrySnapshot
@@ -339,6 +429,12 @@ public sealed class LiveTelemetrySnapshot
     public bool MicEnabled { get; init; }
     public bool ClipboardEnabled { get; init; }
     public bool FilesEnabled { get; init; }
+    public bool SendClipboard { get; init; }
+    public bool RecvClipboard { get; init; }
+    public bool SendFiles { get; init; }
+    public bool RecvFiles { get; init; }
+    public bool RecvMic { get; init; }
+    public bool RecvHotspot { get; init; }
     public bool TailscaleEnabled { get; init; }
     public bool PcMuted { get; init; }
     public bool PcMicRequested { get; init; }
@@ -381,14 +477,19 @@ public static class ProtocolConstants
     public const int DefaultTcpPort = 48821;
     public const int DefaultWakePort = 48822;
     public const int DefaultFilePort = 48823;
+    public const int DefaultMeshTcpPort = 48824;
+    public const int DefaultMeshDiscoveryPort = 48825;
+    public const int MaxRelayHops = 2;
     public const int SampleRate = 48000;
     public const int Channels = 1;
     public const int FrameMs = 20;
     public const int FrameSamples = SampleRate * FrameMs / 1000; // 960
     public const ushort BleCompanyId = 0xFFFF;
     public const string DiscoveryMagic = "BPHN_DISCOVER_V1";
+    public const string MeshDiscoveryMagic = "BPHN_MESH_V1";
     public const string WakeMagic = "BPHN_WAKE";
     public static readonly Guid RfcommServiceUuid = new("7b425048-4e00-4e45-5400-42524f4b454e");
+    public static readonly Guid MeshRfcommServiceUuid = new("7b425048-4e00-4d45-5348-42524f4b454e");
 
     public static TransportKind ParseTransport(string? s) => (s ?? "").ToUpperInvariant() switch
     {

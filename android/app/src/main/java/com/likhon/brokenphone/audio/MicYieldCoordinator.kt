@@ -30,6 +30,10 @@ class MicYieldCoordinator(
     private val onYieldStateChanged: (yielded: Boolean, yieldedBy: String) -> Unit,
     private val onHookConfirmedAlive: () -> Unit
 ) {
+    companion object {
+        @Volatile var hotspotIpcToken: String = ""
+    }
+
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val telephonyManager = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -289,7 +293,9 @@ class MicYieldCoordinator(
                             } catch (_: Throwable) {}
                             scheduleResumeCheck()
                         }
-                        line == "HOOK_ALIVE" -> {
+                        line == "HOOK_ALIVE" || line.startsWith("HOOK_ALIVE:") -> {
+                            val tok = line.removePrefix("HOOK_ALIVE").removePrefix(":").trim()
+                            if (tok.isNotBlank()) hotspotIpcToken = tok
                             if (!hookAlive) {
                                 hookAlive = true
                                 onHookConfirmedAlive()

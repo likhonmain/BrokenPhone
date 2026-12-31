@@ -18,6 +18,9 @@ object ProtocolConstants {
     const val DEFAULT_TCP_PORT = 48821
     const val DEFAULT_WAKE_PORT = 48822
     const val DEFAULT_FILE_PORT = 48823
+    const val DEFAULT_MESH_TCP_PORT = 48824
+    const val DEFAULT_MESH_DISCOVERY_PORT = 48825
+    const val HOTSPOT_IPC_PORT = 48898
     const val YIELD_IPC_PORT = 48899
 
     const val SAMPLE_RATE = 48000
@@ -27,8 +30,10 @@ object ProtocolConstants {
 
     const val BLE_COMPANY_ID = 0xFFFF
     const val DISCOVERY_MAGIC = "BPHN_DISCOVER_V1"
+    const val MESH_DISCOVERY_MAGIC = "BPHN_MESH_V1"
     const val WAKE_MAGIC = "BPHN_WAKE"
     val RFCOMM_SERVICE_UUID: UUID = UUID.fromString("7b425048-4e00-4e45-5400-42524f4b454e")
+    val MESH_RFCOMM_SERVICE_UUID: UUID = UUID.fromString("7b425048-4e00-4d45-5348-42524f4b454e")
 
     const val TYPE_HELLO: Byte = 1
     const val TYPE_HELLO_ACK: Byte = 2
@@ -51,6 +56,14 @@ object ProtocolConstants {
     const val TYPE_FILE_COMPLETE: Byte = 17
     const val TYPE_FILE_ACK: Byte = 18
     const val TYPE_SETTINGS_SYNC: Byte = 19
+
+    // BrokenPhone v3.0 Multi-Device Mesh, Directional Caps & Instant Hotspot
+    const val TYPE_PEER_CAPS: Byte = 20
+    const val TYPE_HOTSPOT_STATUS: Byte = 21
+    const val TYPE_HOTSPOT_CMD: Byte = 22
+    const val TYPE_MESH_DIRECTORY: Byte = 23
+
+    const val MAX_RELAY_HOPS = 2
 
     const val FLAG_NONE = 0
     const val FLAG_FEC = 0x0001

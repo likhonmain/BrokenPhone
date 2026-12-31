@@ -38,12 +38,15 @@ public partial class MainWindow : Window
     private readonly ClipboardSyncEngine _clipEngine;
     private readonly WindowsClipboardBridge _clipBridge;
     private readonly FileTransferEngine _fileEngine;
+    private readonly WindowsHotspotClient _hotspotClient;
     private readonly ThemeManager _themeManager;
     private readonly FloatingDropCardWindow _dropCard;
     private readonly EdgeDropPortalWindow _edgePortal;
     private readonly Action<string, string, bool> _toast;
     private readonly Action<string, string, MicIndicatorState> _quickBanner;
     private readonly Action _exitApp;
+    private bool _hotspotBusy;
+    private string _lastFileTargetSig = "";
 
     private readonly WpfRect[] _heroBars = new WpfRect[30];
     private readonly double[] _barDisplay = new double[30];
@@ -72,6 +75,7 @@ public partial class MainWindow : Window
         ClipboardSyncEngine clipEngine,
         WindowsClipboardBridge clipBridge,
         FileTransferEngine fileEngine,
+        WindowsHotspotClient hotspotClient,
         ThemeManager themeManager,
         FloatingDropCardWindow dropCard,
         EdgeDropPortalWindow edgePortal,
@@ -81,19 +85,22 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         var asmVer = typeof(MainWindow).Assembly.GetName().Version;
-        string verText = asmVer != null ? $"v{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : "v2.0.3";
+        string verText = asmVer != null ? $"v{asmVer.Major}.{asmVer.Minor}.{asmVer.Build}" : "v3.0.0";
         SidebarVersionText.Text = verText;
         AboutVersionText.Text = verText;
         _orchestrator = orchestrator;
         _clipEngine = clipEngine;
         _clipBridge = clipBridge;
         _fileEngine = fileEngine;
+        _hotspotClient = hotspotClient;
         _themeManager = themeManager;
         _dropCard = dropCard;
         _edgePortal = edgePortal;
         _toast = toast;
         _quickBanner = quickBanner;
         _exitApp = exitApp;
+
+        _hotspotClient.StatusChanged += st => Dispatcher.BeginInvoke(() => UpdateHotspotQuickButton(st));
 
         InitVisualizerBars();
         InitSlidingSegmentedControls();
@@ -353,15 +360,31 @@ public partial class MainWindow : Window
         _suppressUiEvents = true;
         var c = _orchestrator.Config;
 
-        ModMicToggle.IsChecked = c.MicEnabled;
-        MicSectionToggle.IsChecked = c.MicEnabled;
-        ModClipToggle.IsChecked = c.ClipboardEnabled;
-        ClipSectionToggle.IsChecked = c.ClipboardEnabled;
-        ModFilesToggle.IsChecked = c.FilesEnabled;
-        FilesSectionToggle.IsChecked = c.FilesEnabled;
+        ModMicToggle.IsChecked = c.RecvMic;
+        MicSectionToggle.IsChecked = c.RecvMic;
+        ModClipToggle.IsChecked = c.RecvClipboard;
+        ModSendClipToggle.IsChecked = c.SendClipboard;
+        ClipSectionToggle.IsChecked = c.SendClipboard || c.RecvClipboard;
+        ModFilesToggle.IsChecked = c.RecvFiles;
+        ModSendFilesToggle.IsChecked = c.SendFiles;
+        FilesSectionToggle.IsChecked = c.SendFiles || c.RecvFiles;
+        ModRecvHotspotToggle.IsChecked = c.RecvHotspot;
+        HotspotQuickBtn.IsEnabled = c.RecvHotspot && !_hotspotBusy;
 
-        ClipStatusTitle.Text = c.ClipboardEnabled ? "Two-way sync active" : "Clipboard sync paused";
-        FilesStatusTitle.Text = c.FilesEnabled ? "Ready to send & receive" : "File transfer paused";
+        ClipStatusTitle.Text = (c.SendClipboard, c.RecvClipboard) switch
+        {
+            (true, true) => "Two-way sync active (Send + Receive)",
+            (true, false) => "Send-only active (Receive OFF)",
+            (false, true) => "Receive-only active (Send OFF)",
+            _ => "Clipboard sync paused on this PC"
+        };
+        FilesStatusTitle.Text = (c.SendFiles, c.RecvFiles) switch
+        {
+            (true, true) => "Ready to send & receive",
+            (true, false) => "Send-only (Receive Files OFF)",
+            (false, true) => "Receive-only (Send Files OFF)",
+            _ => "File transfer paused on this PC"
+        };
         _edgePortal.ApplyConfigLayout();
 
         _suppressUiEvents = prev;
@@ -719,7 +742,8 @@ public partial class MainWindow : Window
         NoPhonesHint.Visibility = phones.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         string sig = string.Join("|", phones.Select(p =>
-            $"{p.DeviceId}:{p.DeviceName}:{p.Transport}:{p.IsActive}:{p.IsPrimary}:{p.BatteryPct}:{p.HasReliableDataLane}"));
+            $"{p.DeviceId}:{p.DeviceName}:{p.DeviceType}:{p.Transport}:{p.IsActive}:{p.IsPrimary}:{p.BatteryPct}:{p.SendMic}:{p.RecvClipboard}:{p.RecvFiles}:{p.ShareHotspot}:{p.HotspotActive}"));
+        UpdateFileTargetCombo(phones);
         if (sig == _lastPhonesSignature) return;
         _lastPhonesSignature = sig;
 
@@ -733,17 +757,25 @@ public partial class MainWindow : Window
 
             var left = new StackPanel();
             string bat = phone.BatteryPct >= 0 ? $" · {phone.BatteryPct}%" : "";
-            string roleTag = phone.IsActive ? "Active" : "Standby";
+            string typeTag = string.Equals(phone.DeviceType, "TABLET", StringComparison.OrdinalIgnoreCase) ? "Tablet" : "Phone";
+            string roleTag = !phone.SendMic ? "Mic Off" : (phone.IsActive ? "Mic Active" : "Standby");
+            var capsList = new List<string>();
+            if (phone.SendMic) capsList.Add("Mic");
+            if (phone.SendClipboard || phone.RecvClipboard) capsList.Add("Clip");
+            if (phone.SendFiles || phone.RecvFiles) capsList.Add("Files");
+            if (phone.ShareHotspot) capsList.Add(phone.HotspotActive ? "Hotspot ON" : "Hotspot");
+            string capsText = capsList.Count > 0 ? $" · {string.Join("/", capsList)}" : "";
+
             left.Children.Add(new TextBlock
             {
-                Text = phone.DeviceName,
+                Text = $"{phone.DeviceName} ({typeTag})",
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = (WpfBrush)FindResource("BrushTextPrimary")
             });
             left.Children.Add(new TextBlock
             {
-                Text = $"{ProtocolConstants.TransportShortName(phone.Transport)} · {roleTag}{bat}",
+                Text = $"{ProtocolConstants.TransportShortName(phone.Transport)} · {roleTag}{bat}{capsText}",
                 FontSize = 10.5,
                 FontFamily = (System.Windows.Media.FontFamily)FindResource("FontMono"),
                 Foreground = (WpfBrush)FindResource("BrushTextSecondary"),
@@ -755,12 +787,27 @@ public partial class MainWindow : Window
             var actions = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             string devId = phone.DeviceId;
 
-            if (!phone.IsActive)
+            if (phone.ShareHotspot && _orchestrator.Config.RecvHotspot)
+            {
+                bool hsActive = phone.HotspotActive;
+                var hsBtn = new WpfButton
+                {
+                    Style = (Style)FindResource(hsActive ? "QuietBtn" : "TintedBtn"),
+                    Content = hsActive ? "Stop Hotspot" : "Hotspot",
+                    Padding = new Thickness(9, 4, 9, 4),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 0, 5, 0)
+                };
+                hsBtn.Click += (_, _) => _ = TriggerInstantHotspotAsync(devId, turnOn: !hsActive);
+                actions.Children.Add(hsBtn);
+            }
+
+            if (phone.SendMic && !phone.IsActive)
             {
                 var useBtn = new WpfButton
                 {
                     Style = (Style)FindResource("PrimaryBtn"),
-                    Content = "Use Now",
+                    Content = "Use Mic",
                     Padding = new Thickness(10, 4, 10, 4),
                     FontSize = 11,
                     Margin = new Thickness(0, 0, 5, 0)
@@ -769,21 +816,132 @@ public partial class MainWindow : Window
                 actions.Children.Add(useBtn);
             }
 
-            var priBtn = new WpfButton
+            if (phone.SendMic)
             {
-                Style = (Style)FindResource("QuietBtn"),
-                Content = phone.IsPrimary ? "★ Primary" : "☆ Primary",
-                Padding = new Thickness(9, 4, 9, 4),
-                FontSize = 11
-            };
-            priBtn.Click += (_, _) => _orchestrator.SetPrimaryPhone(devId);
-            actions.Children.Add(priBtn);
+                var priBtn = new WpfButton
+                {
+                    Style = (Style)FindResource("QuietBtn"),
+                    Content = phone.IsPrimary ? "★ Primary" : "☆ Primary",
+                    Padding = new Thickness(9, 4, 9, 4),
+                    FontSize = 11
+                };
+                priBtn.Click += (_, _) => _orchestrator.SetPrimaryPhone(devId);
+                actions.Children.Add(priBtn);
+            }
 
             Grid.SetColumn(actions, 1);
             grid.Children.Add(actions);
             card.Child = grid;
             PhonesListPanel.Children.Add(card);
         }
+    }
+
+    private sealed record FileTargetOption(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private void UpdateFileTargetCombo(List<ConnectedPhoneInfo> phones)
+    {
+        if (FileTargetCombo == null) return;
+        var eligible = phones.Where(p => p.RecvFiles).ToList();
+        string sig = string.Join(",", eligible.Select(p => $"{p.DeviceId}:{p.DeviceName}")) + $"|{_orchestrator.Config.SelectedFileTargetDeviceId}";
+        if (sig == _lastFileTargetSig) return;
+        _lastFileTargetSig = sig;
+
+        bool prev = _suppressUiEvents;
+        _suppressUiEvents = true;
+        FileTargetCombo.Items.Clear();
+        FileTargetCombo.Items.Add(new FileTargetOption("", "Auto (Active Device)"));
+        foreach (var p in eligible)
+            FileTargetCombo.Items.Add(new FileTargetOption(p.DeviceId, p.DeviceName));
+        if (eligible.Count > 1)
+            FileTargetCombo.Items.Add(new FileTargetOption("ALL", $"All Devices ({eligible.Count})"));
+
+        string saved = _orchestrator.Config.SelectedFileTargetDeviceId ?? "";
+        int selIdx = 0;
+        for (int i = 0; i < FileTargetCombo.Items.Count; i++)
+        {
+            if (FileTargetCombo.Items[i] is FileTargetOption opt &&
+                string.Equals(opt.Id, saved, StringComparison.OrdinalIgnoreCase))
+            {
+                selIdx = i;
+                break;
+            }
+        }
+        FileTargetCombo.SelectedIndex = selIdx;
+        _suppressUiEvents = prev;
+    }
+
+    private void FileTargetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        if (FileTargetCombo.SelectedItem is FileTargetOption opt)
+        {
+            _orchestrator.Config.SelectedFileTargetDeviceId = opt.Id;
+            _orchestrator.Config.Save();
+        }
+    }
+
+    private void UpdateHotspotQuickButton(HotspotStatusPayload? st)
+    {
+        if (HotspotQuickBtn == null) return;
+        if (_hotspotBusy) return;
+        bool active = st?.Active == true;
+        HotspotQuickBtn.Content = active ? $"Hotspot ON ({st!.Ssid})" : "Instant Hotspot";
+        ModHotspotSub.Text = active
+            ? $"Active on {st!.HostDeviceName} · {st.Ssid}" + (st.BatteryPct >= 0 ? $" · {st.BatteryPct}%" : "")
+            : "Wake phone via BT & auto-join hotspot Wi-Fi";
+    }
+
+    public async Task TriggerInstantHotspotAsync(string? hostDeviceId = null, bool? turnOn = null)
+    {
+        if (_hotspotBusy) return;
+        if (!_orchestrator.Config.RecvHotspot)
+        {
+            _toast("Instant Hotspot Disabled", "Turn ON 'Instant Hotspot (Receive)' in Core first.", true);
+            return;
+        }
+        _hotspotBusy = true;
+        bool wantOn = turnOn ?? !(_hotspotClient.LastKnownStatus?.Active == true);
+        Dispatcher.Invoke(() =>
+        {
+            HotspotQuickBtn.IsEnabled = false;
+            HotspotQuickBtn.Content = wantOn ? "Connecting Hotspot…" : "Stopping Hotspot…";
+        });
+        try
+        {
+            var res = wantOn
+                ? await _hotspotClient.ConnectInstantHotspotAsync(hostDeviceId)
+                : await _hotspotClient.StopInstantHotspotAsync(hostDeviceId);
+            _toast(wantOn ? "Instant Hotspot" : "Hotspot Stopped", res.Message, !res.Ok);
+            Dispatcher.Invoke(() => UpdateHotspotQuickButton(res.Status));
+        }
+        finally
+        {
+            _hotspotBusy = false;
+            Dispatcher.Invoke(() =>
+            {
+                HotspotQuickBtn.IsEnabled = _orchestrator.Config.RecvHotspot;
+                UpdateHotspotQuickButton(_hotspotClient.LastKnownStatus);
+            });
+        }
+    }
+
+    private void HotspotQuickBtn_Click(object sender, RoutedEventArgs e)
+        => _ = TriggerInstantHotspotAsync();
+
+    private void DirectionalToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents) return;
+        _orchestrator.SetDirectionalPermissions(
+            sendClipboard: ModSendClipToggle.IsChecked == true,
+            recvClipboard: ModClipToggle.IsChecked == true,
+            sendFiles: ModSendFilesToggle.IsChecked == true,
+            recvFiles: ModFilesToggle.IsChecked == true,
+            recvMic: ModMicToggle.IsChecked == true,
+            recvHotspot: ModRecvHotspotToggle.IsChecked == true);
+        SyncFeatureCheckboxesFromConfig();
     }
 
     private void RefreshEndpointsAndQr()
@@ -1403,17 +1561,17 @@ public partial class MainWindow : Window
         if (sender == ModMicToggle || sender == MicSectionToggle)
         {
             bool next = (sender as System.Windows.Controls.CheckBox)?.IsChecked == true;
-            _orchestrator.SetFeatureToggles(mic: next);
+            _orchestrator.SetDirectionalPermissions(recvMic: next);
         }
         else if (sender == ModClipToggle || sender == ClipSectionToggle)
         {
             bool next = (sender as System.Windows.Controls.CheckBox)?.IsChecked == true;
-            _orchestrator.SetFeatureToggles(clipboard: next);
+            _orchestrator.SetDirectionalPermissions(sendClipboard: next, recvClipboard: next);
         }
         else if (sender == ModFilesToggle || sender == FilesSectionToggle)
         {
             bool next = (sender as System.Windows.Controls.CheckBox)?.IsChecked == true;
-            _orchestrator.SetFeatureToggles(files: next);
+            _orchestrator.SetDirectionalPermissions(sendFiles: next, recvFiles: next);
         }
         SyncFeatureCheckboxesFromConfig();
     }

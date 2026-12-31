@@ -35,9 +35,11 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -56,8 +58,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -66,8 +70,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.MultiFormatWriter
 import com.likhon.brokenphone.BuildConfig
 import com.likhon.brokenphone.clipboard.SyncedClipItem
+import com.likhon.brokenphone.data.PairedMeshPeer
+import com.likhon.brokenphone.data.PairingImportKind
 import com.likhon.brokenphone.data.PrefsManager
 import com.likhon.brokenphone.files.ActiveTransferInfo
 import com.likhon.brokenphone.files.PendingIncomingFile
@@ -75,6 +83,8 @@ import com.likhon.brokenphone.protocol.ProtocolConstants
 import com.likhon.brokenphone.root.RootHelper
 import com.likhon.brokenphone.service.BrokenPhoneService
 import com.likhon.brokenphone.service.PhoneUiState
+import com.likhon.brokenphone.transport.MeshPeerInfo
+import com.likhon.brokenphone.transport.PeerMeshManager
 import com.likhon.brokenphone.transport.TransportKind
 import com.likhon.brokenphone.util.ToastHelper
 
@@ -105,14 +115,23 @@ class MainActivity : ComponentActivity() {
     private val qrScannerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == RESULT_OK) {
             val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_JSON)
-            if (!raw.isNullOrBlank() && prefs.applyPairingJson(raw)) {
-                uiRefreshNonce++
-                if (prefs.masterEnabled) {
-                    startService(Intent(this, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
+            val result = if (!raw.isNullOrBlank()) prefs.applyPairingJsonDetailed(raw) else null
+            when (result?.kind) {
+                PairingImportKind.PC -> {
+                    uiRefreshNonce++
+                    if (prefs.masterEnabled) {
+                        startService(Intent(this, BrokenPhoneService::class.java).setAction(BrokenPhoneService.ACTION_REFRESH_SETTINGS))
+                    }
+                    ToastHelper.showNow(this, "Paired with ${result.label} via QR ✓")
                 }
-                ToastHelper.showNow(this, "Paired with ${prefs.pcName.ifBlank { "PC" }} via QR ✓")
-            } else {
-                ToastHelper.showNow(this, "Invalid BrokenPhone pairing QR")
+                PairingImportKind.ANDROID_PEER -> {
+                    uiRefreshNonce++
+                    BrokenPhoneService.instance?.peerMeshManager?.triggerReconnectNow()
+                    ToastHelper.showNow(this, "Paired with ${result.label} in Mesh ✓")
+                }
+                else -> {
+                    ToastHelper.showNow(this, "Invalid BrokenPhone pairing QR")
+                }
             }
         }
     }
@@ -137,6 +156,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val svcState by BrokenPhoneService.state.collectAsState()
+            val meshPeers by BrokenPhoneService.meshPeers.collectAsState()
             val clipHistory by BrokenPhoneService.clipHistory.collectAsState()
             val pendingInbox by BrokenPhoneService.pendingInbox.collectAsState()
             val activeTransfers by BrokenPhoneService.activeTransfers.collectAsState()
@@ -170,6 +190,7 @@ class MainActivity : ComponentActivity() {
 
                 BrokenPhoneRootUi(
                     state = svcState,
+                    meshPeers = meshPeers,
                     clipHistory = clipHistory,
                     pendingInbox = pendingInbox,
                     activeTransfers = activeTransfers,
@@ -278,15 +299,75 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyFeatureToggle(mic: Boolean? = null, clip: Boolean? = null, files: Boolean? = null) {
+        applyDirectionalPermission(
+            sendMic = mic,
+            sendClipboard = clip,
+            recvClipboard = clip,
+            sendFiles = files,
+            recvFiles = files
+        )
+    }
+
+    private fun applyDirectionalPermission(
+        sendMic: Boolean? = null,
+        sendClipboard: Boolean? = null,
+        recvClipboard: Boolean? = null,
+        sendFiles: Boolean? = null,
+        recvFiles: Boolean? = null,
+        shareHotspot: Boolean? = null,
+        recvHotspot: Boolean? = null
+    ) {
         val svc = BrokenPhoneService.instance
         if (svc != null) {
-            svc.setFeatureToggles(mic = mic, clipboard = clip, files = files)
+            svc.setDirectionalPermissions(
+                sendMic = sendMic,
+                sendClipboard = sendClipboard,
+                recvClipboard = recvClipboard,
+                sendFiles = sendFiles,
+                recvFiles = recvFiles,
+                shareHotspot = shareHotspot,
+                recvHotspot = recvHotspot
+            )
         } else {
-            if (mic != null) prefs.micEnabled = mic
-            if (clip != null) prefs.clipboardEnabled = clip
-            if (files != null) prefs.filesEnabled = files
-            prefs.featureSyncRevision = maxOf(System.currentTimeMillis(), prefs.featureSyncRevision + 1L)
-            uiRefreshNonce++
+            if (sendMic != null) prefs.sendMic = sendMic
+            if (sendClipboard != null) prefs.sendClipboard = sendClipboard
+            if (recvClipboard != null) prefs.recvClipboard = recvClipboard
+            if (sendFiles != null) prefs.sendFiles = sendFiles
+            if (recvFiles != null) prefs.recvFiles = recvFiles
+            if (shareHotspot != null) prefs.shareHotspot = shareHotspot
+            if (recvHotspot != null) prefs.recvHotspot = recvHotspot
+            prefs.capsRevision = maxOf(System.currentTimeMillis(), prefs.capsRevision + 1L)
+        }
+        uiRefreshNonce++
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun queryBondedBluetoothAndroidCandidates(): List<Pair<String, String>> {
+        if (!hasBluetoothPerms()) return emptyList()
+        return try {
+            val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val bonded = bm?.adapter?.bondedDevices ?: emptySet()
+            bonded.map { dev ->
+                val name = dev.name?.ifBlank { dev.address } ?: dev.address
+                name to dev.address.uppercase()
+            }.sortedBy { it.first.lowercase() }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun generateQrImageBitmap(payload: String, sizePx: Int = 460): ImageBitmap? {
+        return try {
+            val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx)
+            val bmp = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
+            for (y in 0 until sizePx) {
+                for (x in 0 until sizePx) {
+                    bmp.setPixel(x, y, if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE)
+                }
+            }
+            bmp.asImageBitmap()
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -398,6 +479,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun BrokenPhoneRootUi(
         state: PhoneUiState,
+        meshPeers: List<MeshPeerInfo>,
         clipHistory: List<SyncedClipItem>,
         pendingInbox: List<PendingIncomingFile>,
         activeTransfers: List<ActiveTransferInfo>,
@@ -410,6 +492,8 @@ class MainActivity : ComponentActivity() {
         val p = LocalBpPalette.current
         var selectedTab by remember { mutableIntStateOf(0) }
         var showWorkstationSheet by remember { mutableStateOf(false) }
+        var showMyQrSheet by remember { mutableStateOf(false) }
+        var showBtPeerPicker by remember { mutableStateOf(false) }
 
         var rootAvailable by remember { mutableStateOf<Boolean?>(if (prefs.rootDetectedCached) true else null) }
         var dozeExempt by remember { mutableStateOf(isBatteryUnrestricted()) }
@@ -428,8 +512,10 @@ class MainActivity : ComponentActivity() {
             }, "BrokenPhone-DiagProbe").apply { isDaemon = true; start() }
         }
 
-        BackHandler(enabled = showWorkstationSheet) {
+        BackHandler(enabled = showWorkstationSheet || showMyQrSheet || showBtPeerPicker) {
             showWorkstationSheet = false
+            showMyQrSheet = false
+            showBtPeerPicker = false
         }
 
         val effectiveMaster = state.masterOn || (BrokenPhoneService.instance == null && prefs.masterEnabled)
@@ -469,11 +555,14 @@ class MainActivity : ComponentActivity() {
                     when (tab) {
                         0 -> CoreTab(
                             state = state,
+                            meshPeers = meshPeers,
                             effectiveMaster = effectiveMaster,
                             btPairInfo = btPairInfo,
                             rootAvailable = rootAvailable,
                             dozeExempt = dozeExempt,
                             onOpenWorkstationSheet = { showWorkstationSheet = true },
+                            onOpenMyQrSheet = { showMyQrSheet = true },
+                            onOpenBtPeerPicker = { showBtPeerPicker = true },
                             onOpenDiagnostics = { selectedTab = 4 }
                         )
                         1 -> MicTab(state = state, effectiveMaster = effectiveMaster)
@@ -566,6 +655,20 @@ class MainActivity : ComponentActivity() {
                 btPairInfo = btPairInfo,
                 onDismiss = { showWorkstationSheet = false }
             )
+
+            // Share This Device QR Modal Sheet (Android <-> Android Mesh Pairing)
+            MyMeshQrSheet(
+                visible = showMyQrSheet,
+                refreshNonce = refreshNonce,
+                onDismiss = { showMyQrSheet = false }
+            )
+
+            // Pick Already-Paired Bluetooth Device Modal Sheet (Offline Instant Hotspot / BT Mesh)
+            BluetoothPeerPickerSheet(
+                visible = showBtPeerPicker,
+                refreshNonce = refreshNonce,
+                onDismiss = { showBtPeerPicker = false }
+            )
         }
     }
 
@@ -614,20 +717,27 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun CoreTab(
         state: PhoneUiState,
+        meshPeers: List<MeshPeerInfo>,
         effectiveMaster: Boolean,
         btPairInfo: Pair<Boolean, String>,
         rootAvailable: Boolean?,
         dozeExempt: Boolean,
         onOpenWorkstationSheet: () -> Unit,
+        onOpenMyQrSheet: () -> Unit,
+        onOpenBtPeerPicker: () -> Unit,
         onOpenDiagnostics: () -> Unit
     ) {
         val p = LocalBpPalette.current
         val tsEnabled = if (BrokenPhoneService.instance != null) state.remoteMode else prefs.remoteTailscaleMode
         val tsIpConfigured = prefs.pcTailscaleIp.isNotBlank()
         val lanMode = if (BrokenPhoneService.instance != null) state.lanInterfaceMode else prefs.lanInterfaceMode
-        val micOn = if (BrokenPhoneService.instance != null) state.micEnabled else prefs.micEnabled
-        val clipOn = if (BrokenPhoneService.instance != null) state.clipboardEnabled else prefs.clipboardEnabled
-        val filesOn = if (BrokenPhoneService.instance != null) state.filesEnabled else prefs.filesEnabled
+        val sendMicOn = if (BrokenPhoneService.instance != null) state.sendMic else prefs.sendMic
+        val sendClipOn = if (BrokenPhoneService.instance != null) state.sendClipboard else prefs.sendClipboard
+        val recvClipOn = if (BrokenPhoneService.instance != null) state.recvClipboard else prefs.recvClipboard
+        val sendFilesOn = if (BrokenPhoneService.instance != null) state.sendFiles else prefs.sendFiles
+        val recvFilesOn = if (BrokenPhoneService.instance != null) state.recvFiles else prefs.recvFiles
+        val shareHsOn = if (BrokenPhoneService.instance != null) state.shareHotspot else prefs.shareHotspot
+        val recvHsOn = if (BrokenPhoneService.instance != null) state.recvHotspot else prefs.recvHotspot
 
         val isConnectedWarn = state.connected && (state.isYielded || state.isMuted || state.bgMicBlockedHint)
         val (pillText, pillBg, pillFg, pillPulse) = when {
@@ -833,32 +943,334 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 2. Synced Modules
-        InsetSectionHeader(title = "Synced Modules", trailing = "PC ↔ Phone Live", trailingColor = p.accentText)
+        // 2. Instant Hotspot Quick Card (Tier 1 Unrooted Client & Root/LSPosed Host)
+        if (recvHsOn || shareHsOn) {
+            InsetSectionHeader(
+                title = "Instant Hotspot",
+                trailing = if (shareHsOn && !recvHsOn) "Host Ready" else "Tier 1 · Auto-Join",
+                trailingColor = p.accentText
+            )
+            InsetCard(padding = PaddingValues(15.dp)) {
+                if (recvHsOn) {
+                    val hostName = state.remoteHotspotHostName.ifBlank {
+                        prefs.preferredHotspotHostName.ifBlank {
+                            prefs.pairedMeshPeers.firstOrNull { it.shareHotspot }?.deviceName ?: "Paired Phone"
+                        }
+                    }
+                    val hsSub = when {
+                        state.hotspotBusy -> state.hotspotDetail.ifBlank { "Waking $hostName over Bluetooth…" }
+                        state.remoteHotspotActive -> buildString {
+                            append(state.remoteHotspotSsid.ifBlank { "Hotspot Active" })
+                            if (state.remoteHotspotNetType.isNotBlank()) append(" · ${state.remoteHotspotNetType}")
+                            if (state.remoteHotspotBatteryPct >= 0) append(" · ${state.remoteHotspotBatteryPct}%")
+                        }
+                        else -> "Wakes $hostName via Bluetooth & auto-joins saved Wi-Fi"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (state.remoteHotspotActive) {
+                            GreenSquircle(sizeDp = 40.dp, cornerDp = 12.dp) { c -> WifiVectorIcon(c, 20) }
+                        } else {
+                            BlueSquircle(sizeDp = 40.dp, cornerDp = 12.dp) { c -> WifiVectorIcon(c, 20) }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.remoteHotspotActive) "Connected to $hostName" else hostName,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = hsSub,
+                                fontSize = 12.sp,
+                                color = p.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(11.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        AppleProminentButton(
+                            text = when {
+                                state.hotspotBusy -> "Working…"
+                                state.remoteHotspotActive -> "Turn Off Hotspot"
+                                else -> "Connect Hotspot"
+                            },
+                            enabled = !state.hotspotBusy,
+                            onClick = {
+                                if (!effectiveMaster) toggleMaster(true)
+                                val svc = BrokenPhoneService.instance
+                                if (svc != null) {
+                                    svc.requestRemoteHotspot(enable = !state.remoteHotspotActive, fromUserAction = true)
+                                } else {
+                                    val i = Intent(this@MainActivity, BrokenPhoneService::class.java).apply {
+                                        action = BrokenPhoneService.ACTION_TOGGLE_INSTANT_HOTSPOT
+                                        putExtra(BrokenPhoneService.EXTRA_FROM_USER_ACTION, true)
+                                    }
+                                    ContextCompat.startForegroundService(this@MainActivity, i)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AppleTintedButton(
+                            text = "Wi-Fi Panel",
+                            bgColor = p.fillSubtle,
+                            fgColor = p.textPrimary,
+                            onClick = {
+                                BrokenPhoneService.instance?.hotspotClientController?.launchInternetPanel()
+                                    ?: runCatching {
+                                        startActivity(Intent(if (Build.VERSION.SDK_INT >= 29) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS))
+                                    }
+                            }
+                        )
+                    }
+                    Text(
+                        text = "Tip: Add the 'Instant Hotspot' Quick Settings tile for 1-tap wake from any app.",
+                        fontSize = 11.sp,
+                        color = p.textMuted,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                } else {
+                    val hostReady = state.hookConfirmedAlive || rootAvailable == true
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (state.localHotspotActive) {
+                            GreenSquircle(sizeDp = 40.dp, cornerDp = 12.dp) { c -> WifiVectorIcon(c, 20) }
+                        } else {
+                            TealSquircle(sizeDp = 40.dp, cornerDp = 12.dp) { c -> WifiVectorIcon(c, 20) }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.localHotspotActive) "Sharing ${state.localHotspotSsid.ifBlank { "Hotspot" }}" else "Hotspot Host Armed",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.textPrimary
+                            )
+                            Text(
+                                text = if (hostReady) "LSPosed/Root active · Tab & PC can wake hotspot even screen-off"
+                                else "Enable BrokenPhone in LSPosed (or KernelSU) for screen-off hotspot sharing",
+                                fontSize = 12.sp,
+                                color = p.textSecondary,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Directional SEND Section (Local to THIS device only)
+        InsetSectionHeader(title = "Send (From This Device)", trailing = "Local Only", trailingColor = p.tealText)
         InsetCard {
             AppleToggleRow(
-                title = "Wireless Mic",
-                subtitle = if (state.isLiveStreaming) "Streaming 48 kHz live to PC" else "On-demand 48 kHz · Mic free in standby",
-                checked = micOn,
-                onCheckedChange = { applyFeatureToggle(mic = it) },
-                leading = { CoralSquircle { c -> MicVectorIcon(c, 16) } }
-            )
-            InsetHairline(58.dp)
-            AppleToggleRow(
-                title = "Clipboard Sync",
-                subtitle = "Two-way text, links & images",
-                checked = clipOn,
-                onCheckedChange = { applyFeatureToggle(clip = it) },
+                title = "Send Clipboard",
+                subtitle = "Push copies made here to connected devices",
+                checked = sendClipOn,
+                onCheckedChange = { applyDirectionalPermission(sendClipboard = it) },
                 leading = { IndigoSquircle { c -> ClipboardVectorIcon(c, 16) } }
             )
             InsetHairline(58.dp)
             AppleToggleRow(
-                title = "File Transfer",
-                subtitle = "Floating PC drop card & clean phone inbox",
-                checked = filesOn,
-                onCheckedChange = { applyFeatureToggle(files = it) },
+                title = "Send Files",
+                subtitle = "Share files to PC, Tab, or paired phones",
+                checked = sendFilesOn,
+                onCheckedChange = { applyDirectionalPermission(sendFiles = it) },
                 leading = { GreenSquircle { c -> FilesVectorIcon(c, 16) } }
             )
+            InsetHairline(58.dp)
+            AppleToggleRow(
+                title = "Send Microphone",
+                subtitle = if (state.isLiveStreaming) "Streaming 48 kHz live to PC" else "Stream this device's mic to Windows PC",
+                checked = sendMicOn,
+                onCheckedChange = { applyDirectionalPermission(sendMic = it) },
+                leading = { CoralSquircle { c -> MicVectorIcon(c, 16) } }
+            )
+            InsetHairline(58.dp)
+            AppleToggleRow(
+                title = "Share Instant Hotspot",
+                subtitle = if (state.hookConfirmedAlive || rootAvailable == true)
+                    "Let paired Tab/PC wake & turn on this hotspot"
+                else "Requires LSPosed or Root on host phone",
+                checked = shareHsOn,
+                onCheckedChange = { applyDirectionalPermission(shareHotspot = it) },
+                leading = { TealSquircle { c -> WifiVectorIcon(c, 16) } }
+            )
+        }
+
+        // 4. Directional RECEIVE Section (Local to THIS device only)
+        InsetSectionHeader(title = "Receive (On This Device)", trailing = "Local Only", trailingColor = p.accentText)
+        InsetCard {
+            AppleToggleRow(
+                title = "Receive Clipboard",
+                subtitle = "Accept text, links & images from paired devices",
+                checked = recvClipOn,
+                onCheckedChange = { applyDirectionalPermission(recvClipboard = it) },
+                leading = { IndigoSquircle { c -> ClipboardVectorIcon(c, 16) } }
+            )
+            InsetHairline(58.dp)
+            AppleToggleRow(
+                title = "Receive Files",
+                subtitle = "Show Quick-Folder overlay for incoming files",
+                checked = recvFilesOn,
+                onCheckedChange = { applyDirectionalPermission(recvFiles = it) },
+                leading = { GreenSquircle { c -> FilesVectorIcon(c, 16) } }
+            )
+            InsetHairline(58.dp)
+            AppleToggleRow(
+                title = "Receive Instant Hotspot",
+                subtitle = "Wake a paired host phone & auto-join Wi-Fi",
+                checked = recvHsOn,
+                onCheckedChange = { applyDirectionalPermission(recvHotspot = it) },
+                leading = { BlueSquircle { c -> WifiVectorIcon(c, 16) } }
+            )
+            InsetHairline(58.dp)
+            AppleNavRow(
+                title = "Receive Microphone",
+                subtitle = "PC Only · Android apps use built-in mic",
+                leading = { CoralSquircle { c -> MicVectorIcon(c, 16) } },
+                trailing = {
+                    AppleStatusPill(
+                        text = "PC Only",
+                        bgColor = p.fillSubtle,
+                        fgColor = p.textMuted
+                    )
+                },
+                showChevron = false
+            )
+        }
+
+        // 5. Paired Mesh Devices (Phone <-> Tab <-> Future Phones)
+        val pairedPeers = remember(uiRefreshNonce, meshPeers) { prefs.pairedMeshPeers }
+        val connectedById = remember(meshPeers) { meshPeers.associateBy { it.deviceId } }
+        InsetSectionHeader(
+            title = "Paired Android Devices",
+            trailing = "${meshPeers.size} online",
+            trailingColor = if (meshPeers.isNotEmpty()) p.greenText else p.textMuted
+        )
+        InsetCard(padding = PaddingValues(14.dp)) {
+            if (pairedPeers.isEmpty()) {
+                Text(
+                    text = "Pair your OnePlus phone, Galaxy Tab, or extra phones to sync Clipboard, Files & Instant Hotspot directly over Wi-Fi, Tailscale, or Bluetooth.",
+                    fontSize = 12.5.sp,
+                    color = p.textSecondary,
+                    lineHeight = 17.sp
+                )
+            } else {
+                pairedPeers.forEachIndexed { idx, peer ->
+                    val live = connectedById[peer.deviceId]
+                    val isOnline = live != null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(if (isOnline) p.green else p.textMuted)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${live?.deviceName ?: peer.deviceName} (${if (peer.deviceType == "TABLET") "Tab" else "Phone"})",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sub = buildString {
+                                append(if (isOnline) "Online · ${live!!.transport}" else "Offline · Ready via BT/LAN")
+                                if (live?.shareHotspot == true || peer.shareHotspot) append(" · Hotspot Host")
+                            }
+                            Text(
+                                text = sub,
+                                fontSize = 11.5.sp,
+                                color = p.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (recvHsOn && (live?.shareHotspot == true || peer.shareHotspot)) {
+                            Text(
+                                text = if (live?.hotspotActive == true) "Stop" else "Hotspot",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.accentText,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(p.accentSoft)
+                                    .applePressClickable(pressedScale = 0.94f) {
+                                        if (!effectiveMaster) toggleMaster(true)
+                                        BrokenPhoneService.instance?.requestRemoteHotspot(
+                                            hostDeviceId = peer.deviceId,
+                                            enable = live?.hotspotActive != true,
+                                            fromUserAction = true
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Text(
+                            text = "✕",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = p.textMuted,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .applePressClickable {
+                                    prefs.removeMeshPeer(peer.deviceId)
+                                    uiRefreshNonce++
+                                    ToastHelper.showNow(this@MainActivity, "Removed ${peer.deviceName}")
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (idx < pairedPeers.lastIndex) InsetHairline(18.dp)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppleTintedButton(
+                    text = "Show My QR",
+                    bgColor = p.accentSoft,
+                    fgColor = p.accentText,
+                    onClick = onOpenMyQrSheet,
+                    modifier = Modifier.weight(1f)
+                )
+                AppleTintedButton(
+                    text = "Scan QR",
+                    bgColor = p.tealSoft,
+                    fgColor = p.tealText,
+                    onClick = { qrScannerLauncher.launch(Intent(this@MainActivity, QrScannerActivity::class.java)) },
+                    modifier = Modifier.weight(1f)
+                )
+                AppleTintedButton(
+                    text = "Add BT",
+                    bgColor = p.fillSubtle,
+                    fgColor = p.textPrimary,
+                    onClick = onOpenBtPeerPicker
+                )
+            }
         }
 
         // 3. Transport Mesh (4-column strip + Wi-Fi vs Hotspot LAN Priority selector)
@@ -1109,6 +1521,209 @@ class MainActivity : ComponentActivity() {
     // ========================================================================
     //  WORKSTATION DETAILS MODAL SHEET (Spring Entry + Scrim Fade)
     // ========================================================================
+    @Composable
+    private fun MyMeshQrSheet(
+        visible: Boolean,
+        refreshNonce: Int,
+        onDismiss: () -> Unit
+    ) {
+        val p = LocalBpPalette.current
+        if (!visible) return
+        val payload = remember(visible, refreshNonce) {
+            prefs.buildSelfMeshPairingJson(
+                lanIp = PeerMeshManager.getPrimaryLanIp(),
+                tailscaleIp = PeerMeshManager.getTailscaleIp(),
+                btMac = prefs.localBtMacHint
+            )
+        }
+        val qrBmp = remember(payload) { generateQrImageBitmap(payload, 440) }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.52f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(p.surface)
+                    .border(1.dp, p.separator, RoundedCornerShape(26.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Pair ${prefs.deviceName}",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.textPrimary
+                )
+                Text(
+                    text = "Scan this QR from BrokenPhone on your Galaxy Tab or another phone",
+                    fontSize = 12.5.sp,
+                    color = p.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
+                )
+                if (qrBmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(216.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White)
+                            .padding(10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(bitmap = qrBmp, contentDescription = "Device Pairing QR", modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "LAN: ${PeerMeshManager.getPrimaryLanIp().ifBlank { "Offline" }} · TS: ${PeerMeshManager.getTailscaleIp().ifBlank { "None" }}",
+                    fontFamily = BrokenPhoneThemes.MonoFamily,
+                    fontSize = 11.sp,
+                    color = p.textSecondary
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AppleTintedButton(
+                        text = "Copy JSON",
+                        bgColor = p.fillSubtle,
+                        fgColor = p.textPrimary,
+                        onClick = {
+                            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("BrokenPhone Peer", payload))
+                            ToastHelper.showNow(this@MainActivity, "Peer pairing JSON copied ✓")
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    AppleProminentButton(
+                        text = "Done",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun BluetoothPeerPickerSheet(
+        visible: Boolean,
+        refreshNonce: Int,
+        onDismiss: () -> Unit
+    ) {
+        val p = LocalBpPalette.current
+        if (!visible) return
+        val devices = remember(visible, refreshNonce) { queryBondedBluetoothAndroidCandidates() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.52f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(p.surface)
+                    .border(1.dp, p.separator, RoundedCornerShape(26.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(18.dp)
+            ) {
+                Text(
+                    text = "Add Paired Bluetooth Device",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.textPrimary
+                )
+                Text(
+                    text = "Pick your Bluetooth-paired OnePlus phone or Galaxy Tab for offline Instant Hotspot & Mesh",
+                    fontSize = 12.sp,
+                    color = p.textSecondary,
+                    modifier = Modifier.padding(top = 3.dp, bottom = 12.dp)
+                )
+                if (devices.isEmpty()) {
+                    Text(
+                        text = "No paired Bluetooth devices found (or grant Bluetooth permission first).",
+                        fontSize = 12.5.sp,
+                        color = p.textMuted,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        devices.forEach { (name, mac) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(p.fillSubtle)
+                                    .applePressClickable {
+                                        val peerId = "bt_${mac.replace(":", "").lowercase()}"
+                                        prefs.upsertMeshPeer(
+                                            PairedMeshPeer(
+                                                deviceId = peerId,
+                                                deviceName = name,
+                                                deviceType = "PHONE",
+                                                btMac = mac,
+                                                shareHotspot = true
+                                            )
+                                        )
+                                        prefs.preferredHotspotHostId = peerId
+                                        prefs.preferredHotspotHostName = name
+                                        prefs.preferredHotspotBtMac = mac
+                                        BrokenPhoneService.instance?.peerMeshManager?.triggerReconnectNow()
+                                        uiRefreshNonce++
+                                        ToastHelper.showNow(this@MainActivity, "Added $name as Instant Hotspot & Mesh peer ✓")
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary)
+                                    Text(mac, fontFamily = BrokenPhoneThemes.MonoFamily, fontSize = 11.sp, color = p.textSecondary)
+                                }
+                                Text("Add", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.accentText)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                AppleProminentButton(text = "Close", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+
     @Composable
     private fun WorkstationDetailsSheet(
         visible: Boolean,

@@ -7,8 +7,66 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+data class PairedMeshPeer(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceType: String = "PHONE", // PHONE | TABLET
+    val lanIp: String = "",
+    val tailscaleIp: String = "",
+    val btMac: String = "",
+    val meshPort: Int = ProtocolConstants.DEFAULT_MESH_TCP_PORT,
+    val shareHotspot: Boolean = false
+)
+
+enum class PairingImportKind {
+    INVALID, PC, ANDROID_PEER
+}
+
+data class PairingImportResult(
+    val kind: PairingImportKind,
+    val label: String = ""
+)
+
 class PrefsManager(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("brokenphone_prefs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("brokenphone_prefs", Context.MODE_PRIVATE)
+
+    val isTabletHardware: Boolean
+        get() = try {
+            appContext.resources.configuration.smallestScreenWidthDp >= 600
+        } catch (_: Throwable) {
+            false
+        }
+
+    var deviceType: String
+        get() {
+            val saved = prefs.getString("device_type", null)
+            return if (!saved.isNullOrBlank()) saved else if (isTabletHardware) "TABLET" else "PHONE"
+        }
+        set(v) = prefs.edit().putString("device_type", if (v.equals("TABLET", true)) "TABLET" else "PHONE").apply()
+
+    init {
+        ensureDirectionalCapsMigrated()
+    }
+
+    private fun ensureDirectionalCapsMigrated() {
+        if (prefs.getBoolean("directional_caps_v3_init", false)) return
+        val tablet = isTabletHardware
+        val rootCached = prefs.getBoolean("root_detected_cached", false)
+        val oldMic = prefs.getBoolean("mic_enabled", true)
+        val oldClip = prefs.getBoolean("clipboard_enabled", true)
+        val oldFiles = prefs.getBoolean("files_enabled", true)
+        prefs.edit()
+            .putBoolean("send_mic", if (tablet) false else oldMic)
+            .putBoolean("send_clipboard", oldClip)
+            .putBoolean("recv_clipboard", oldClip)
+            .putBoolean("send_files", oldFiles)
+            .putBoolean("recv_files", oldFiles)
+            .putBoolean("share_hotspot", !tablet && rootCached)
+            .putBoolean("recv_hotspot", tablet || !rootCached)
+            .putBoolean("directional_caps_v3_init", true)
+            .apply()
+    }
 
     val deviceId: String
         get() {
@@ -28,18 +86,226 @@ class PrefsManager(context: Context) {
         get() = prefs.getBoolean("master_enabled", false)
         set(v) = prefs.edit().putBoolean("master_enabled", v).apply()
 
-    // Two-way synced feature toggles (Phone <-> PC)
+    // Legacy aggregate toggles (kept coherent with per-device directional Send/Receive permissions)
     var micEnabled: Boolean
-        get() = prefs.getBoolean("mic_enabled", true)
-        set(v) = prefs.edit().putBoolean("mic_enabled", v).apply()
+        get() = sendMic
+        set(v) {
+            sendMic = v
+            prefs.edit().putBoolean("mic_enabled", v).apply()
+        }
 
     var clipboardEnabled: Boolean
-        get() = prefs.getBoolean("clipboard_enabled", true)
-        set(v) = prefs.edit().putBoolean("clipboard_enabled", v).apply()
+        get() = sendClipboard || recvClipboard
+        set(v) {
+            sendClipboard = v
+            recvClipboard = v
+            prefs.edit().putBoolean("clipboard_enabled", v).apply()
+        }
 
     var filesEnabled: Boolean
-        get() = prefs.getBoolean("files_enabled", true)
-        set(v) = prefs.edit().putBoolean("files_enabled", v).apply()
+        get() = sendFiles || recvFiles
+        set(v) {
+            sendFiles = v
+            recvFiles = v
+            prefs.edit().putBoolean("files_enabled", v).apply()
+        }
+
+    // Per-Device Directional Send / Receive Controls (LOCAL ONLY — never overwritten by other devices!)
+    var sendMic: Boolean
+        get() = prefs.getBoolean("send_mic", !isTabletHardware)
+        set(v) = prefs.edit().putBoolean("send_mic", v).putBoolean("mic_enabled", v).apply()
+
+    var sendClipboard: Boolean
+        get() = prefs.getBoolean("send_clipboard", true)
+        set(v) = prefs.edit().putBoolean("send_clipboard", v).apply()
+
+    var recvClipboard: Boolean
+        get() = prefs.getBoolean("recv_clipboard", true)
+        set(v) = prefs.edit().putBoolean("recv_clipboard", v).apply()
+
+    var sendFiles: Boolean
+        get() = prefs.getBoolean("send_files", true)
+        set(v) = prefs.edit().putBoolean("send_files", v).apply()
+
+    var recvFiles: Boolean
+        get() = prefs.getBoolean("recv_files", true)
+        set(v) = prefs.edit().putBoolean("recv_files", v).apply()
+
+    var shareHotspot: Boolean
+        get() = prefs.getBoolean("share_hotspot", !isTabletHardware && rootDetectedCached)
+        set(v) = prefs.edit().putBoolean("share_hotspot", v).apply()
+
+    var recvHotspot: Boolean
+        get() = prefs.getBoolean("recv_hotspot", isTabletHardware || !rootDetectedCached)
+        set(v) = prefs.edit().putBoolean("recv_hotspot", v).apply()
+
+    var capsRevision: Long
+        get() = prefs.getLong("caps_rev", 0L)
+        set(v) = prefs.edit().putLong("caps_rev", v).apply()
+
+    // Instant Hotspot host & Tier-1 client preferences
+    var hotspotFallbackSsid: String
+        get() = prefs.getString("hotspot_fallback_ssid", "") ?: ""
+        set(v) = prefs.edit().putString("hotspot_fallback_ssid", v.trim()).apply()
+
+    var hotspotFallbackPassphrase: String
+        get() = prefs.getString("hotspot_fallback_pass", "") ?: ""
+        set(v) = prefs.edit().putString("hotspot_fallback_pass", v).apply()
+
+    var hotspotAutoOffMinutes: Int
+        get() = prefs.getInt("hotspot_auto_off_min", 15).coerceIn(0, 180)
+        set(v) = prefs.edit().putInt("hotspot_auto_off_min", v.coerceIn(0, 180)).apply()
+
+    var lastSavedHotspotSsid: String
+        get() = prefs.getString("last_saved_hs_ssid", "") ?: ""
+        set(v) = prefs.edit().putString("last_saved_hs_ssid", v.trim()).apply()
+
+    var lastSavedHotspotFingerprint: String
+        get() = prefs.getString("last_saved_hs_fp", "") ?: ""
+        set(v) = prefs.edit().putString("last_saved_hs_fp", v.trim()).apply()
+
+    var preferredHotspotHostId: String
+        get() = prefs.getString("pref_hs_host_id", "") ?: ""
+        set(v) = prefs.edit().putString("pref_hs_host_id", v.trim()).apply()
+
+    var preferredHotspotHostName: String
+        get() = prefs.getString("pref_hs_host_name", "") ?: ""
+        set(v) = prefs.edit().putString("pref_hs_host_name", v.trim()).apply()
+
+    var preferredHotspotBtMac: String
+        get() = prefs.getString("pref_hs_bt_mac", "") ?: ""
+        set(v) = prefs.edit().putString("pref_hs_bt_mac", v.trim().uppercase()).apply()
+
+    var localBtMacHint: String
+        get() = prefs.getString("local_bt_mac_hint", "") ?: ""
+        set(v) = prefs.edit().putString("local_bt_mac_hint", normalizeLanMac(v)).apply()
+
+    // Paired Android Mesh Peers (OnePlus 15 <-> Galaxy Tab S9 <-> future phones!)
+    var pairedMeshPeers: List<PairedMeshPeer>
+        get() {
+            val raw = prefs.getString("paired_mesh_peers_v1", null) ?: return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                val out = mutableListOf<PairedMeshPeer>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("deviceId", "").trim()
+                    if (id.isBlank() || id == deviceId) continue
+                    out.add(
+                        PairedMeshPeer(
+                            deviceId = id,
+                            deviceName = o.optString("deviceName", "Android Device").ifBlank { "Android Device" },
+                            deviceType = o.optString("deviceType", "PHONE").ifBlank { "PHONE" },
+                            lanIp = o.optString("lanIp", "").trim(),
+                            tailscaleIp = o.optString("tailscaleIp", "").trim(),
+                            btMac = o.optString("btMac", "").trim().uppercase(),
+                            meshPort = o.optInt("meshPort", ProtocolConstants.DEFAULT_MESH_TCP_PORT),
+                            shareHotspot = o.optBoolean("shareHotspot", false)
+                        )
+                    )
+                }
+                out
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+        set(list) {
+            val arr = JSONArray()
+            list.distinctBy { it.deviceId }.filter { it.deviceId.isNotBlank() && it.deviceId != deviceId }.take(12).forEach { p ->
+                arr.put(
+                    JSONObject()
+                        .put("deviceId", p.deviceId)
+                        .put("deviceName", p.deviceName)
+                        .put("deviceType", p.deviceType)
+                        .put("lanIp", p.lanIp)
+                        .put("tailscaleIp", p.tailscaleIp)
+                        .put("btMac", p.btMac.uppercase())
+                        .put("meshPort", p.meshPort)
+                        .put("shareHotspot", p.shareHotspot)
+                )
+            }
+            prefs.edit().putString("paired_mesh_peers_v1", arr.toString()).apply()
+        }
+
+    fun upsertMeshPeer(peer: PairedMeshPeer) {
+        if (peer.deviceId.isBlank() || peer.deviceId == deviceId) return
+        val cur = pairedMeshPeers.toMutableList()
+        val idx = cur.indexOfFirst { it.deviceId == peer.deviceId || (peer.btMac.isNotBlank() && it.btMac.equals(peer.btMac, ignoreCase = true)) }
+        var replacedOldId: String? = null
+        val merged = if (idx >= 0) {
+            val old = cur[idx]
+            if (old.deviceId != peer.deviceId) replacedOldId = old.deviceId
+            val m = PairedMeshPeer(
+                deviceId = peer.deviceId,
+                deviceName = peer.deviceName.ifBlank { old.deviceName },
+                deviceType = peer.deviceType.ifBlank { old.deviceType },
+                lanIp = peer.lanIp.ifBlank { old.lanIp },
+                tailscaleIp = peer.tailscaleIp.ifBlank { old.tailscaleIp },
+                btMac = peer.btMac.ifBlank { old.btMac }.uppercase(),
+                meshPort = if (peer.meshPort in 1024..65535) peer.meshPort else old.meshPort,
+                shareHotspot = peer.shareHotspot || old.shareHotspot
+            )
+            cur[idx] = m
+            m
+        } else {
+            cur.add(peer)
+            peer
+        }
+        pairedMeshPeers = cur
+        if (replacedOldId != null && preferredHotspotHostId == replacedOldId) {
+            preferredHotspotHostId = merged.deviceId
+        }
+        if (merged.shareHotspot && preferredHotspotHostId.isBlank()) {
+            preferredHotspotHostId = merged.deviceId
+            preferredHotspotHostName = merged.deviceName
+            if (merged.btMac.isNotBlank()) preferredHotspotBtMac = merged.btMac
+        } else if (preferredHotspotHostId == merged.deviceId) {
+            preferredHotspotHostName = merged.deviceName
+            if (merged.btMac.isNotBlank()) preferredHotspotBtMac = merged.btMac
+        }
+    }
+
+    fun removeMeshPeer(targetDeviceId: String) {
+        val next = pairedMeshPeers.filterNot { it.deviceId == targetDeviceId }
+        pairedMeshPeers = next
+        if (preferredHotspotHostId == targetDeviceId) {
+            val alt = next.firstOrNull { it.shareHotspot }
+            preferredHotspotHostId = alt?.deviceId ?: ""
+            preferredHotspotHostName = alt?.deviceName ?: ""
+            preferredHotspotBtMac = alt?.btMac ?: ""
+        }
+    }
+
+    fun buildCapabilitiesJson(hotspotActive: Boolean = false, btMacOverride: String = ""): JSONObject = JSONObject()
+        .put("deviceId", deviceId)
+        .put("deviceName", deviceName)
+        .put("deviceType", deviceType)
+        .put("sendMic", sendMic)
+        .put("recvMic", false)
+        .put("sendClipboard", sendClipboard)
+        .put("recvClipboard", recvClipboard)
+        .put("sendFiles", sendFiles)
+        .put("recvFiles", recvFiles)
+        .put("shareHotspot", shareHotspot)
+        .put("recvHotspot", recvHotspot)
+        .put("hotspotActive", hotspotActive)
+        .put("btMac", btMacOverride.ifBlank { localBtMacHint })
+        .put("meshPort", ProtocolConstants.DEFAULT_MESH_TCP_PORT)
+        .put("revision", capsRevision)
+
+    fun buildSelfMeshPairingJson(lanIp: String, tailscaleIp: String, btMac: String): String {
+        return JSONObject()
+            .put("kind", "ANDROID_PEER")
+            .put("deviceId", deviceId)
+            .put("deviceName", deviceName)
+            .put("deviceType", deviceType)
+            .put("lanIp", lanIp.trim())
+            .put("tailscaleIp", tailscaleIp.trim())
+            .put("btMac", btMac.ifBlank { localBtMacHint }.trim().uppercase())
+            .put("meshPort", ProtocolConstants.DEFAULT_MESH_TCP_PORT)
+            .put("shareHotspot", shareHotspot)
+            .toString()
+    }
 
     var featureSyncRevision: Long
         get() = prefs.getLong("feature_sync_rev", 0L)
@@ -375,9 +641,28 @@ class PrefsManager(context: Context) {
         .put("revision", settingsSyncRevision)
         .put("sender", "PHONE")
 
-    fun applyPairingJson(jsonStr: String): Boolean {
+    fun applyPairingJsonDetailed(jsonStr: String): PairingImportResult {
         return try {
             val obj = JSONObject(jsonStr.trim())
+            val kind = obj.optString("kind", "").trim().uppercase()
+            if (kind == "ANDROID_PEER" || (obj.has("deviceId") && !obj.has("pcName"))) {
+                val peerId = obj.optString("deviceId", "").trim()
+                if (peerId.isBlank() || peerId == deviceId) return PairingImportResult(PairingImportKind.INVALID)
+                val peerName = obj.optString("deviceName", "Android Device").ifBlank { "Android Device" }
+                val peer = PairedMeshPeer(
+                    deviceId = peerId,
+                    deviceName = peerName,
+                    deviceType = obj.optString("deviceType", "PHONE").ifBlank { "PHONE" },
+                    lanIp = obj.optString("lanIp", "").trim(),
+                    tailscaleIp = obj.optString("tailscaleIp", "").trim(),
+                    btMac = obj.optString("btMac", "").trim().uppercase(),
+                    meshPort = obj.optInt("meshPort", ProtocolConstants.DEFAULT_MESH_TCP_PORT),
+                    shareHotspot = obj.optBoolean("shareHotspot", false)
+                )
+                upsertMeshPeer(peer)
+                return PairingImportResult(PairingImportKind.ANDROID_PEER, peerName)
+            }
+
             val lan = obj.optString("lanIp", "")
             val lanMac = normalizeLanMac(obj.optString("lanMac", ""))
             val ts = obj.optString("tailscaleIp", "")
@@ -399,11 +684,14 @@ class PrefsManager(context: Context) {
             }
             if (lan.isNotBlank()) rememberPcLanIp(lan)
             if (lanMac.isNotBlank()) rememberPcLanMac(lan, lanMac)
-            true
+            PairingImportResult(PairingImportKind.PC, name.ifBlank { "Windows PC" })
         } catch (_: Throwable) {
-            false
+            PairingImportResult(PairingImportKind.INVALID)
         }
     }
+
+    fun applyPairingJson(jsonStr: String): Boolean =
+        applyPairingJsonDetailed(jsonStr).kind != PairingImportKind.INVALID
 
     companion object {
         private val LAN_MAC_REGEX = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")

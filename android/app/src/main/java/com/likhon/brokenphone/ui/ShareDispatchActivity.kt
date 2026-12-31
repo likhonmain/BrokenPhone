@@ -21,8 +21,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -46,6 +48,7 @@ import androidx.core.content.ContextCompat
 import com.likhon.brokenphone.data.PrefsManager
 import com.likhon.brokenphone.protocol.ProtocolConstants
 import com.likhon.brokenphone.service.BrokenPhoneService
+import com.likhon.brokenphone.transport.MeshPeerInfo
 import com.likhon.brokenphone.util.ToastHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -102,6 +105,7 @@ class ShareDispatchActivity : ComponentActivity() {
 
         setContent {
             val svcState by BrokenPhoneService.state.collectAsState()
+            val meshPeers by BrokenPhoneService.meshPeers.collectAsState()
             BrokenPhoneTheme(
                 themeId = svcState.themeId.ifBlank { prefs.themeId },
                 fontId = svcState.fontId.ifBlank { prefs.fontId },
@@ -112,19 +116,20 @@ class ShareDispatchActivity : ComponentActivity() {
                     sharedText = sharedText,
                     pcConnected = svcState.connected,
                     pcName = svcState.pcName.ifBlank { prefs.pcName.ifBlank { "Windows PC" } },
+                    meshPeers = meshPeers.filter { it.recvFiles },
                     transportLabel = svcState.transport.label,
                     rttMs = svcState.rttMs,
-                    onPickFileAction = { action, persistence ->
-                        dispatchFiles(uris, action, persistence)
+                    onPickFileAction = { targetId, action, persistence ->
+                        dispatchFiles(uris, action, persistence, targetId)
                     },
                     onSendTextToClipboard = { text ->
                         val svc = BrokenPhoneService.instance
-                        if (svc != null && svc.transportManager.isConnected) {
+                        if (svc != null && (svc.transportManager.isConnected || svc.peerMeshManager.getConnectedPeerInfos().isNotEmpty())) {
                             val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("BrokenPhone", text))
                             svc.clipboardSyncManager.pushCurrentClipboardNow()
                         } else {
-                            ToastHelper.showNow(this, "Connect to PC first")
+                            ToastHelper.showNow(this, "Connect a PC or paired device first")
                         }
                         finish()
                     },
@@ -134,22 +139,27 @@ class ShareDispatchActivity : ComponentActivity() {
         }
     }
 
-    private fun dispatchFiles(uris: List<Uri>, action: String, persistence: String) {
+    private fun dispatchFiles(
+        uris: List<Uri>,
+        action: String,
+        persistence: String,
+        targetDeviceId: String = "PC"
+    ) {
         val appCtx = applicationContext
         Thread({
             var svc = BrokenPhoneService.instance
             var waitMs = 0
-            while ((svc == null || !svc.transportManager.isConnected) && waitMs < 3000) {
+            while (svc == null && waitMs < 2500) {
                 try { Thread.sleep(150L) } catch (_: InterruptedException) { break }
                 waitMs += 150
                 svc = BrokenPhoneService.instance
             }
             val ready = svc
-            if (ready == null || !ready.transportManager.isConnected) {
-                ToastHelper.showNow(appCtx, "PC not connected — open BrokenPhone first", longDuration = true)
+            if (ready == null) {
+                ToastHelper.showNow(appCtx, "Open BrokenPhone first", longDuration = true)
                 return@Thread
             }
-            ready.fileTransferManager.sendUrisToPc(uris, action, persistence) { ok, msg ->
+            ready.fileTransferManager.sendUrisToTarget(uris, targetDeviceId, action, persistence) { ok, msg ->
                 if (!ok) {
                     ToastHelper.showNow(appCtx, msg, longDuration = true)
                 }
@@ -262,9 +272,10 @@ private fun ShareBentoSheetUi(
     sharedText: String?,
     pcConnected: Boolean,
     pcName: String,
+    meshPeers: List<MeshPeerInfo>,
     transportLabel: String,
     rttMs: Double,
-    onPickFileAction: (action: String, persistence: String) -> Unit,
+    onPickFileAction: (targetId: String, action: String, persistence: String) -> Unit,
     onSendTextToClipboard: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -273,6 +284,25 @@ private fun ShareBentoSheetUi(
     val scope = rememberCoroutineScope()
     var visible by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<ShareBatchPreview?>(null) }
+    var selectedTargetId by remember(pcConnected, meshPeers) {
+        mutableStateOf(
+            when {
+                pcConnected -> "PC"
+                meshPeers.isNotEmpty() -> meshPeers.first().deviceId
+                else -> "PC"
+            }
+        )
+    }
+    val selectedTargetName = when (selectedTargetId) {
+        "PC" -> pcName
+        "ALL" -> "All Connected Devices"
+        else -> meshPeers.firstOrNull { it.deviceId == selectedTargetId }?.deviceName ?: "Device"
+    }
+    val targetReady = when (selectedTargetId) {
+        "PC" -> pcConnected
+        "ALL" -> pcConnected || meshPeers.isNotEmpty()
+        else -> meshPeers.any { it.deviceId == selectedTargetId }
+    }
 
     LaunchedEffect(Unit) { visible = true }
     LaunchedEffect(uris) {
@@ -403,8 +433,8 @@ private fun ShareBentoSheetUi(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (uris.isNotEmpty()) {
-                                if (uris.size == 1) "Send 1 file to $pcName" else "Send ${uris.size} files to $pcName"
-                            } else "Send to $pcName",
+                                if (uris.size == 1) "Send 1 file to $selectedTargetName" else "Send ${uris.size} files to $selectedTargetName"
+                            } else "Send to $selectedTargetName",
                             fontSize = 16.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = p.textPrimary,
@@ -420,15 +450,17 @@ private fun ShareBentoSheetUi(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (pcConnected) p.green else p.red)
+                                    .background(if (targetReady) p.green else p.red)
                             )
                             val sizeLabel = preview?.totalBytes?.takeIf { it > 0 }?.let { " · ${formatShareSize(it)}" } ?: ""
-                            val rttLabel = if (rttMs > 0.1) " · ${"%.1f".format(rttMs)} ms" else ""
+                            val rttLabel = if (selectedTargetId == "PC" && rttMs > 0.1) " · ${"%.1f".format(rttMs)} ms" else ""
                             Text(
-                                text = if (pcConnected) "$transportLabel$rttLabel$sizeLabel"
-                                else "PC offline — open BrokenPhone first",
+                                text = if (targetReady) {
+                                    if (selectedTargetId == "PC") "$transportLabel$rttLabel$sizeLabel"
+                                    else "Direct Mesh$sizeLabel"
+                                } else "No device connected — open BrokenPhone first",
                                 fontSize = 12.sp,
-                                color = if (pcConnected) p.textSecondary else p.redText,
+                                color = if (targetReady) p.textSecondary else p.redText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -436,6 +468,38 @@ private fun ShareBentoSheetUi(
                     }
 
                     AppleCloseCircleButton(onClick = { dismissSmooth() })
+                }
+
+                // Multi-Device Target Picker Chip Row (shown whenever Android Mesh peers are online!)
+                if (uris.isNotEmpty() && meshPeers.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        val targets = buildList {
+                            if (pcConnected) add("PC" to pcName)
+                            meshPeers.forEach { add(it.deviceId to it.deviceName) }
+                            if ((if (pcConnected) 1 else 0) + meshPeers.size > 1) add("ALL" to "All Devices")
+                        }
+                        targets.forEach { (id, label) ->
+                            val sel = selectedTargetId == id
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) Color.White else p.textPrimary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (sel) p.accent else previewGlassFill)
+                                    .border(0.8.dp, if (sel) p.accent else previewGlassRim, CircleShape)
+                                    .clickable { selectedTargetId = id }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -496,6 +560,18 @@ private fun ShareBentoSheetUi(
 
                     Spacer(Modifier.height(10.dp))
 
+                    if (selectedTargetId != "PC") {
+                        // Direct Android-to-Android or Multi-Device Mesh send button
+                        AppleProminentButton(
+                            text = "Send to $selectedTargetName",
+                            leadingIcon = { c -> SendUpVectorIcon(c, 16) },
+                            enabled = targetReady,
+                            onClick = {
+                                onPickFileAction(selectedTargetId, ProtocolConstants.ACTION_PHONE_ASK, ProtocolConstants.PERSIST_TEMP)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
                     // TOP FULL-WIDTH FROSTED GLASS CARD (Variant B): Floating Card on PC
                     val blueGlassBg = Brush.verticalGradient(
                         listOf(
@@ -521,7 +597,7 @@ private fun ShareBentoSheetUi(
                             .background(blueGlassBg)
                             .border(1.dp, blueGlassRim, heroCardShape)
                             .applePressClickable(enabled = pcConnected) {
-                                onPickFileAction(ProtocolConstants.ACTION_FLOATING_CARD, ProtocolConstants.PERSIST_TEMP)
+                                onPickFileAction("PC", ProtocolConstants.ACTION_FLOATING_CARD, ProtocolConstants.PERSIST_TEMP)
                             }
                             .padding(horizontal = 14.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -563,7 +639,7 @@ private fun ShareBentoSheetUi(
                             subColor = p.pastelGreenSub,
                             enabled = pcConnected,
                             icon = { GreenSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> FolderSaveVectorIcon(c, 17) } },
-                            onClick = { onPickFileAction(ProtocolConstants.ACTION_SAVE_DEFAULT, ProtocolConstants.PERSIST_PERMANENT) },
+                            onClick = { onPickFileAction("PC", ProtocolConstants.ACTION_SAVE_DEFAULT, ProtocolConstants.PERSIST_PERMANENT) },
                             modifier = Modifier.weight(1f)
                         )
                         FrostedBentoTileCard(
@@ -574,7 +650,7 @@ private fun ShareBentoSheetUi(
                             subColor = p.pastelTealSub,
                             enabled = pcConnected,
                             icon = { TealSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> FolderPickVectorIcon(c, 17) } },
-                            onClick = { onPickFileAction(ProtocolConstants.ACTION_SAVE_AS, ProtocolConstants.PERSIST_PERMANENT) },
+                            onClick = { onPickFileAction("PC", ProtocolConstants.ACTION_SAVE_AS, ProtocolConstants.PERSIST_PERMANENT) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -593,7 +669,7 @@ private fun ShareBentoSheetUi(
                             subColor = p.pastelIndigoSub,
                             enabled = pcConnected,
                             icon = { IndigoSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> CopyVectorIcon(c, 16) } },
-                            onClick = { onPickFileAction(ProtocolConstants.ACTION_COPY_CLIPBOARD, ProtocolConstants.PERSIST_TEMP) },
+                            onClick = { onPickFileAction("PC", ProtocolConstants.ACTION_COPY_CLIPBOARD, ProtocolConstants.PERSIST_TEMP) },
                             modifier = Modifier.weight(1f)
                         )
                         FrostedBentoTileCard(
@@ -604,9 +680,10 @@ private fun ShareBentoSheetUi(
                             subColor = p.pastelCoralSub,
                             enabled = pcConnected,
                             icon = { CoralSquircle(sizeDp = 34.dp, cornerDp = 10.dp) { c -> OpenExternalVectorIcon(c, 16) } },
-                            onClick = { onPickFileAction(ProtocolConstants.ACTION_OPEN_DIRECT, ProtocolConstants.PERSIST_TEMP) },
+                            onClick = { onPickFileAction("PC", ProtocolConstants.ACTION_OPEN_DIRECT, ProtocolConstants.PERSIST_TEMP) },
                             modifier = Modifier.weight(1f)
                         )
+                    }
                     }
                 } else if (!sharedText.isNullOrBlank()) {
                     val indigoBg = Brush.verticalGradient(

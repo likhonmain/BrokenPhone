@@ -126,6 +126,11 @@ class TransportManager(
     @Volatile private var consecutiveSendFailures: Int = 0
     @Volatile private var measuredRttMs: Double = 0.0
     @Volatile private var connectedPcName: String = ""
+    @Volatile private var connectedPcId: String = ""
+    @Volatile private var pcRecvClipboardFlag: Boolean = true
+    @Volatile private var pcRecvFilesFlag: Boolean = true
+    @Volatile private var pcRecvMicFlag: Boolean = true
+    @Volatile private var localHotspotActiveProvider: () -> Boolean = { false }
     private val networkChangedFlag = AtomicBoolean(false)
     private val lastArpSeedByTarget = java.util.concurrent.ConcurrentHashMap<String, Long>()
     @Volatile private var rootArpDisabledUntilMs: Long = 0L
@@ -146,6 +151,33 @@ class TransportManager(
     val hasBulkFileLane: Boolean get() = fileLink != null || hasReliableDataLane
     val rttMs: Double get() = measuredRttMs
     val pcName: String get() = if (isConnected) connectedPcName else ""
+    val pcId: String get() = if (isConnected) connectedPcId else ""
+    val pcAcceptsClipboard: Boolean get() = pcRecvClipboardFlag
+    val pcAcceptsFiles: Boolean get() = pcRecvFilesFlag
+    val pcAcceptsMic: Boolean get() = pcRecvMicFlag
+
+    fun setLocalHotspotActiveProvider(provider: () -> Boolean) {
+        localHotspotActiveProvider = provider
+    }
+
+    fun updatePcCapabilitiesFromJson(caps: JSONObject?) {
+        if (caps == null) return
+        pcRecvClipboardFlag = caps.optBoolean("recvClipboard", pcRecvClipboardFlag)
+        pcRecvFilesFlag = caps.optBoolean("recvFiles", pcRecvFilesFlag)
+        pcRecvMicFlag = caps.optBoolean("recvMic", pcRecvMicFlag)
+        val pid = caps.optString("deviceId", "").trim()
+        if (pid.isNotBlank()) connectedPcId = pid
+    }
+
+    fun sendLocalCapabilitiesNow() {
+        if (!isConnected) return
+        val pkt = BmicPacket.createJson(
+            ProtocolConstants.TYPE_PEER_CAPS,
+            prefs.buildCapabilitiesJson(hotspotActive = localHotspotActiveProvider()),
+            nextSeq()
+        )
+        if (!sendReliablePacket(pkt)) sendPacket(pkt)
+    }
 
     fun notifyBleBeaconSeen(lanIp: String, udpPort: Int) {
         lastBleSeenMs = SystemClock.elapsedRealtime()
@@ -1145,11 +1177,13 @@ class TransportManager(
             .put("sampleRate", ProtocolConstants.SAMPLE_RATE)
             .put("channels", ProtocolConstants.CHANNELS)
             .put("frameMs", ProtocolConstants.FRAME_MS)
+            .put("deviceType", prefs.deviceType)
             .put("appVersion", BuildConfig.VERSION_NAME)
             .put("remoteMode", prefs.remoteTailscaleMode)
             .put("features", prefs.buildFeaturesJson())
             .put("appearance", prefs.buildAppearanceJson())
             .put("settings", prefs.buildSettingsJson())
+            .put("capabilities", prefs.buildCapabilitiesJson(hotspotActive = localHotspotActiveProvider()))
         val flags = if (prefs.remoteTailscaleMode) ProtocolConstants.FLAG_REMOTE else ProtocolConstants.FLAG_NONE
         return BmicPacket.createJson(ProtocolConstants.TYPE_HELLO, json, nextSeq(), flags)
     }
@@ -1410,6 +1444,9 @@ class TransportManager(
 
         ack.payloadAsJson()?.let { j ->
             connectedPcName = j.optString("pcName", prefs.pcName.ifBlank { "Windows PC" })
+            val pid = j.optString("pcId", "").trim()
+            if (pid.isNotBlank()) connectedPcId = pid
+            updatePcCapabilitiesFromJson(j.optJSONObject("capabilities"))
             val lan = j.optString("lanIp", "").trim()
             val lanMac = prefs.normalizeLanMac(j.optString("lanMac", ""))
             val ts = j.optString("tailscaleIp", "").trim()

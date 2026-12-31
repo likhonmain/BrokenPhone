@@ -27,6 +27,7 @@ public partial class App : System.Windows.Application
     private ClipboardSyncEngine? _clipEngine;
     private WindowsClipboardBridge? _clipBridge;
     private FileTransferEngine? _fileEngine;
+    private WindowsHotspotClient? _hotspotClient;
     private SmartPasteHelper? _smartPaste;
     private ShellIntegrationService? _shellIntegration;
     private FloatingDropCardWindow? _dropCard;
@@ -122,6 +123,7 @@ public partial class App : System.Windows.Application
         _clipEngine = new ClipboardSyncEngine(_orchestrator);
         _clipBridge = new WindowsClipboardBridge(_orchestrator, _clipEngine, Dispatcher);
         _fileEngine = new FileTransferEngine(_orchestrator);
+        _hotspotClient = new WindowsHotspotClient(_orchestrator);
         _smartPaste = new SmartPasteHelper(_clipBridge, Dispatcher);
         _shellIntegration = new ShellIntegrationService();
 
@@ -138,6 +140,7 @@ public partial class App : System.Windows.Application
                 _edgePortal?.ApplyConfigLayout();
                 _mainWindow?.RefreshSyncedSettingsUi();
             }),
+            instantHotspotAction: () => _ = _mainWindow?.TriggerInstantHotspotAsync(),
             exitApp: () => Dispatcher.Invoke(ExitCleanly));
 
         _hudWindow = new LiveHudWindow(_orchestrator);
@@ -160,6 +163,7 @@ public partial class App : System.Windows.Application
             _clipEngine,
             _clipBridge,
             _fileEngine,
+            _hotspotClient,
             _themeManager,
             _dropCard,
             _edgePortal,
